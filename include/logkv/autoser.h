@@ -9,6 +9,7 @@
 #include <array>
 #include <bit>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <tuple>
@@ -28,9 +29,12 @@
  *
  * #include <logkv/autoser.h> (this header)
  * - std integral types (intX_t/uintX_t)
+ * - bool
  * - std::array<T,N> of raw byte data and of serializable<T> types
  * - logkv::VarUint
  * - std::tuple of various serializable<T> types
+ * - std::variant of serializable<T> types
+ * - std::optional of a serializable<T> type
  *
  * Additional supported types:
  *
@@ -144,11 +148,12 @@ private:
 };
 
 // ----------------------------------------------------------------------------
-// Template serializer for all integral types (big-endian byte order)
+// Template serializer for all integral types except bool (big-endian byte order)
 // ----------------------------------------------------------------------------
 
 template <typename T>
-struct serializer<T, std::enable_if_t<std::is_integral_v<T>>> {
+struct serializer<
+  T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool>>> {
   static size_t get_size(const T&) { return sizeof(T); }
   static bool is_empty(const T& val) { return val == T(); }
   static size_t write(char* dest, size_t size, const T& val) {
@@ -169,6 +174,36 @@ struct serializer<T, std::enable_if_t<std::is_integral_v<T>>> {
     std::memcpy(&be, src, required_size);
     val = boost::endian::big_to_native(be);
     return required_size;
+  }
+};
+
+// ----------------------------------------------------------------------------
+// bool
+// One byte: 0 = false, 1 = true. Any other byte is invalid.
+// Empty state means false, so in a store `false` is the same as no key. Use
+// `std::optional<bool>` to store a present `false`.
+// ----------------------------------------------------------------------------
+
+template <> struct serializer<bool> {
+  static size_t get_size(const bool&) { return 1; }
+  static bool is_empty(const bool& b) { return !b; }
+  static size_t write(char* dest, size_t size, const bool& b) {
+    if (size < 1) {
+      return 1;
+    }
+    dest[0] = b ? 1 : 0;
+    return 1;
+  }
+  static size_t read(const char* src, size_t size, bool& b) {
+    if (size < 1) {
+      return 1;
+    }
+    const uint8_t byte = static_cast<uint8_t>(src[0]);
+    if (byte > 1) {
+      throw std::runtime_error("Invalid bool byte in stream");
+    }
+    b = (byte == 1);
+    return 1;
   }
 };
 
@@ -592,6 +627,50 @@ template <typename... Ts> struct serializer<std::variant<Ts...>> {
       throw std::runtime_error("Invalid variant index in stream");
     }
     size_t used = variant_reader<0, Ts...>(index, src + 1, size - 1, v);
+    return 1 + used;
+  }
+};
+
+// ----------------------------------------------------------------------------
+// std::optional<T> for a serializable<T> type
+// One presence byte (0 = no value, 1 = a value), then the value if present.
+// Empty state means no value. A present value is not empty, even if the value
+// itself is empty, so `std::optional<T>` can store a present zero.
+// ----------------------------------------------------------------------------
+
+template <typename T> struct serializer<std::optional<T>> {
+  static size_t get_size(const std::optional<T>& o) {
+    return 1 + (o ? serializer<T>::get_size(*o) : 0);
+  }
+  static bool is_empty(const std::optional<T>& o) { return !o.has_value(); }
+  static size_t write(char* dest, size_t size, const std::optional<T>& o) {
+    const size_t needed = get_size(o);
+    if (size < needed) {
+      return needed;
+    }
+    dest[0] = o ? 1 : 0;
+    if (o) {
+      serializer<T>::write(dest + 1, size - 1, *o);
+    }
+    return needed;
+  }
+  static size_t read(const char* src, size_t size, std::optional<T>& o) {
+    if (size < 1) {
+      return 1;
+    }
+    const uint8_t present = static_cast<uint8_t>(src[0]);
+    if (present == 0) {
+      o.reset();
+      return 1;
+    }
+    if (present != 1) {
+      throw std::runtime_error("Invalid optional presence byte in stream");
+    }
+    T value{};
+    const size_t used = serializer<T>::read(src + 1, size - 1, value);
+    if (used <= size - 1) {
+      o = std::move(value);
+    }
     return 1 + used;
   }
 };

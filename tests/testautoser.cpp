@@ -8,6 +8,7 @@
 
 #include <iostream>
 #include <sstream>
+#include <optional>
 #include <variant>
 
 static int tests_passed = 0;
@@ -636,6 +637,72 @@ void test_pfr_automatic_serialization() {
   test_type_serialization(EmptyPfrAggregate{});
 }
 
+void test_bool_type() {
+  test_type_serialization(false);
+  test_type_serialization(true);
+  ASSERT_TRUE(logkv::serializer<bool>::is_empty(false));
+  ASSERT_TRUE(!logkv::serializer<bool>::is_empty(true));
+  char buf[1] = {};
+  logkv::serializer<bool>::write(buf, 1, true);
+  ASSERT_EQ(buf[0], 1);
+  logkv::serializer<bool>::write(buf, 1, false);
+  ASSERT_EQ(buf[0], 0);
+  const char bad[] = {2};
+  bool out = false;
+  ASSERT_THROW(logkv::serializer<bool>::read(bad, 1, out), std::runtime_error);
+  // A bool member of a composite type.
+  test_type_serialization(std::tuple<bool, uint8_t, bool>(true, 7, false));
+  // A present false.
+  test_type_serialization(std::optional<bool>(false));
+  ASSERT_TRUE(!logkv::serializer<std::optional<bool>>::is_empty(false));
+}
+
+void test_optional_type() {
+  test_type_serialization(std::optional<int32_t>());
+  test_type_serialization(std::optional<int32_t>(0));
+  test_type_serialization(std::optional<int32_t>(-7));
+  test_type_serialization(std::optional<std::string>(""));
+  test_type_serialization(std::optional<std::string>("present"));
+  test_type_serialization(std::optional<std::vector<int>>(std::vector<int>{1, 2}));
+  test_type_serialization(std::optional<std::optional<uint8_t>>(std::nullopt));
+  test_type_serialization(
+    std::optional<std::optional<uint8_t>>(std::optional<uint8_t>()));
+  test_type_serialization(
+    std::optional<std::optional<uint8_t>>(std::optional<uint8_t>(0)));
+
+  // Only "no value" is empty. A present empty value is not empty.
+  ASSERT_TRUE(logkv::serializer<std::optional<int32_t>>::is_empty(std::nullopt));
+  ASSERT_TRUE(!logkv::serializer<std::optional<int32_t>>::is_empty(0));
+  ASSERT_TRUE(!logkv::serializer<std::optional<std::string>>::is_empty(""));
+
+  // The bytes: 00 for no value, 01 and the value for a value.
+  char buf[8] = {};
+  ASSERT_EQ(logkv::serializer<std::optional<uint16_t>>::write(buf, sizeof buf,
+                                                             std::nullopt),
+            size_t(1));
+  ASSERT_EQ(buf[0], 0);
+  ASSERT_EQ(logkv::serializer<std::optional<uint16_t>>::write(
+              buf, sizeof buf, std::optional<uint16_t>(0x0102)),
+            size_t(3));
+  ASSERT_EQ(buf[0], 1);
+  ASSERT_EQ(buf[1], 1);
+  ASSERT_EQ(buf[2], 2);
+
+  // A presence byte other than 0 and 1 is invalid.
+  const char bad[] = {2, 0, 0, 0, 0};
+  std::optional<int32_t> out;
+  ASSERT_THROW(logkv::serializer<std::optional<int32_t>>::read(bad, sizeof bad, out),
+               std::runtime_error);
+
+  // A short read does not change the value.
+  const char shortSrc[] = {1, 0};
+  std::optional<int32_t> keep(5);
+  ASSERT_EQ(logkv::serializer<std::optional<int32_t>>::read(shortSrc,
+                                                           sizeof shortSrc, keep),
+            size_t(5));
+  ASSERT_EQ(keep, std::optional<int32_t>(5));
+}
+
 void test_variant_type() {
     using TestVariant = std::variant<int32_t, std::string, OpaqueComposite>;
     test_type_serialization<TestVariant>(TestVariant{int32_t(-12345)});
@@ -694,6 +761,8 @@ int main() {
   RUN_TEST(test_pfr_automatic_serialization);
 
   RUN_TEST(test_variant_type);
+  RUN_TEST(test_bool_type);
+  RUN_TEST(test_optional_type);
 
   std::cout << "========================================\n"
             << "Test Summary:\n"
