@@ -19,3 +19,5 @@ rm -f forkbuffer
 rm -rf forkbufferdata
 rm -f garbagetail
 rm -rf garbagetaildata
+rm -f buffersize
+rm -rf buffersizedata

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -96,9 +97,9 @@ public:
   static constexpr size_t DefaultBufferSize = 1 << 19;
 
   /**
-   * Maximum size of a single object, frame, and internal buffer (512MB).
+   * Maximum size of a single object, frame, and internal buffer (512MB - 1).
    */
-  static constexpr size_t MaxBufferSize = 1 << 29;
+  static constexpr size_t MaxBufferSize = (1 << 29) - 1;
 
   /**
    * Minimum payload size in bytes protected by CRC32 instead of CRC16.
@@ -121,7 +122,7 @@ public:
    */
   Store(const std::string& dir, int flags = StoreFlags::none,
         size_t bufferSize = DefaultBufferSize)
-      : flags_(flags), buffer_(bufferSize) {
+      : flags_(flags), buffer_(checkBufferSize(bufferSize)) {
     if (!logkv::serializer<mapped_type>::is_empty(emptyValue_)) {
       throw std::runtime_error(
         std::string("detected a non-empty default-constructed value for a "
@@ -154,9 +155,7 @@ public:
    * @param size New size in bytes.
    */
   void setBufferSize(size_t size) {
-    if (!size || size > MaxBufferSize) {
-      throw std::runtime_error("invalid buffer size");
-    }
+    checkBufferSize(size);
     if (writeOffset_ > 0) {
       if (!events_) {
         throw std::runtime_error("event file handle is null");
@@ -483,7 +482,7 @@ public:
       } else if (pid == 0) { // Child
         try {
           writeSnapshot(snapshotTime);
-          deleteOldSnapshotsAndEvents(snapshotTime);
+          deleteOldSnapshotsAndEvents(dir_, snapshotTime);
         } catch (...) {
           _exit(1);
         }
@@ -502,10 +501,10 @@ public:
     time_ = snapshotTime;
     openEventsFile();
     if (mode == StoreSaveMode::syncSave) {
-      deleteOldSnapshotsAndEvents(snapshotTime);
+      deleteOldSnapshotsAndEvents(dir_, snapshotTime);
     } else {
-      std::thread([this, snapshotTime]() {
-        deleteOldSnapshotsAndEvents(snapshotTime);
+      std::thread([dir = dir_, snapshotTime]() {
+        deleteOldSnapshotsAndEvents(dir, snapshotTime);
       }).detach();
     }
     return 0;
@@ -535,6 +534,13 @@ private:
     });
   }
 #endif
+
+  static size_t checkBufferSize(size_t size) {
+    if (!size || size > MaxBufferSize) {
+      throw std::runtime_error("invalid buffer size");
+    }
+    return size;
+  }
 
   enum ReadResult {
     RR_Success = 0,
@@ -636,10 +642,10 @@ private:
     }
   }
 
-  void deleteOldSnapshotsAndEvents(uint64_t keepSnapshotTime) {
-    auto snapshotStem = pad(keepSnapshotTime);
+  static void deleteOldSnapshotsAndEvents(const std::string& dir,
+                                          uint64_t keepSnapshotTime) {
     std::vector<std::filesystem::path> toDelete;
-    for (const auto& entry : std::filesystem::directory_iterator(dir_)) {
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
       if (!entry.is_regular_file())
         continue;
       const auto& path = entry.path();
@@ -818,13 +824,17 @@ private:
     size_t used =
       logkv::serializer<T>::write(buffer_.data() + writeOffset_, avail, obj);
     if (used > avail) {
+      if (used > MaxBufferSize) {
+        std::fputs("logkv: object larger than MaxBufferSize\n", stderr);
+        std::abort();
+      }
       writeFrame(f);
       if (buffer_.size() < used) {
         size_t targetSz = buffer_.size() * 2;
         while (targetSz < used) {
           targetSz *= 2;
         }
-        buffer_.resize(targetSz);
+        buffer_.resize(std::min(targetSz, MaxBufferSize));
       }
       return writeObject(f, obj);
     }
