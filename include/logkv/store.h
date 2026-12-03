@@ -504,7 +504,10 @@ public:
       deleteOldSnapshotsAndEvents(dir_, snapshotTime);
     } else {
       std::thread([dir = dir_, snapshotTime]() {
-        deleteOldSnapshotsAndEvents(dir, snapshotTime);
+        try {
+          deleteOldSnapshotsAndEvents(dir, snapshotTime);
+        } catch (...) {
+        }
       }).detach();
     }
     return 0;
