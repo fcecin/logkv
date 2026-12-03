@@ -57,10 +57,10 @@
  * - boost::asio::ip::address
  * - boost::asio::ip::basic_endpoint<Protocol>
  *
- * #include <logkv/pfr.h>
- * - Any type that satisfies std::is_aggregate_v (uses Boost::PFR)
+ * #include <logkv/autoser/pfr.h>
+ * - Any aggregate type that has no other serializer (uses Boost::PFR)
  *
- * #include <logkv/partial.h>
+ * #include <logkv/autoser/partial.h>
  * - Supports a simple switch between a full and a partial serialization
  *   mode for composite types; integrated with logkv::Store snapshotting.
  *

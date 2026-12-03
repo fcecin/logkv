@@ -1,5 +1,6 @@
 #include <logkv/autoser/asio.h>
 #include <logkv/autoser/associative.h>
+#include <logkv/autoser/partial.h>
 #include <logkv/autoser/bytes.h>
 #include <logkv/autoser/pfr.h>
 #include <logkv/autoser/pushback.h>
@@ -637,6 +638,50 @@ void test_pfr_automatic_serialization() {
   test_type_serialization(EmptyPfrAggregate{});
 }
 
+// Aggregates that have their own serializer. With <logkv/autoser/pfr.h>
+// included, they must still use that serializer, and not Boost PFR.
+struct AggregatePartial
+    : public logkv::AutoPartialSerializableObject<AggregatePartial> {
+  std::string owner;
+  uint64_t balance = 0;
+  bool operator==(const AggregatePartial& o) const {
+    return owner == o.owner && balance == o.balance;
+  }
+  AUTO_SERIALIZABLE_MEMBERS(owner, balance)
+  AUTO_PARTIAL_SERIALIZABLE_MEMBERS(balance)
+};
+
+struct AggregateAuto : public logkv::AutoSerializableObject<AggregateAuto> {
+  std::string name;
+  uint32_t level = 0;
+  bool operator==(const AggregateAuto& o) const {
+    return name == o.name && level == o.level;
+  }
+  AUTO_SERIALIZABLE_MEMBERS(name, level)
+};
+
+void test_pfr_does_not_take_other_serializers() {
+  static_assert(std::is_aggregate_v<AggregatePartial>);
+  static_assert(std::is_aggregate_v<AggregateAuto>);
+  AggregatePartial p;
+  p.owner = "ana";
+  p.balance = 7;
+  // In snapshot mode the partial serializer writes all members.
+  AggregatePartial::_logkvStoreSnapshot(true);
+  test_type_serialization(p);
+  AggregatePartial::_logkvStoreSnapshot(false);
+  // In an event it writes a header byte, 0x01 for the partial members, and
+  // then only the balance. Boost PFR would write both members and no header.
+  char buf[32] = {};
+  ASSERT_EQ(logkv::serializer<AggregatePartial>::write(buf, sizeof buf, p),
+            size_t(9));
+  ASSERT_EQ(buf[0], 0x01);
+  AggregateAuto a;
+  a.name = "bo";
+  a.level = 3;
+  test_type_serialization(a);
+}
+
 void test_bool_type() {
   test_type_serialization(false);
   test_type_serialization(true);
@@ -759,6 +804,7 @@ int main() {
   RUN_TEST(test_value_vs_reference_semantics);
 
   RUN_TEST(test_pfr_automatic_serialization);
+  RUN_TEST(test_pfr_does_not_take_other_serializers);
 
   RUN_TEST(test_variant_type);
   RUN_TEST(test_bool_type);

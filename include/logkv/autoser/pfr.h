@@ -7,33 +7,45 @@
 namespace logkv {
 
 // ----------------------------------------------------------------------------
-// All T types that satisfy std::is_aggregate_v<T> (via Boost PFR).
-// Excludes std::array and AutoSerializableObject subclasses.
-// If including this header, must ensure all other types that have another
-// serializer won't match by ensuring they fail std::is_aggregate_v<T>.
+// The primary template of logkv::serializer, for aggregates (via Boost PFR).
+// Each specialization of serializer<T> wins over it, so it serializes only an
+// aggregate type that has no other serializer. The members are written in
+// order, as for a composite type. Boost PFR does not support aggregates with
+// base classes.
 // ----------------------------------------------------------------------------
 
-template <typename T> struct is_std_array : std::false_type {};
-template <typename T, std::size_t N>
-struct is_std_array<std::array<T, N>> : std::true_type {};
-template <typename T>
-inline constexpr bool is_std_array_v =
-  is_std_array<std::remove_cvref_t<T>>::value;
+template <typename T, typename Enable> struct serializer {
+  static_assert(std::is_aggregate_v<T>,
+                "no logkv::serializer<T> for this type, and it is not an "
+                "aggregate that <logkv/autoser/pfr.h> can serialize");
 
-template <typename T>
-struct composite_traits<
-  T, std::enable_if_t<std::is_aggregate_v<T> && !is_std_array_v<T> &&
-                      !std::is_base_of_v<AutoSerializableObject<T>, T>>> {
-  using member_types =
-    decltype(boost::pfr::structure_to_tuple(std::declval<T>()));
-  static auto get_members_by_value(const T& obj) {
-    return boost::pfr::structure_to_tuple(obj);
+  static size_t get_size(const T& obj) {
+    return get_size_for_members(boost::pfr::structure_tie(obj));
   }
-  static auto get_members_by_const_reference(const T& obj) {
-    return boost::pfr::structure_tie(obj);
+
+  static bool is_empty(const T& obj) {
+    return are_members_empty(boost::pfr::structure_tie(obj));
   }
-  static auto get_members_by_reference(T& obj) {
-    return boost::pfr::structure_tie(obj);
+
+  static size_t write(char* dest, size_t size, const T& obj) {
+    Writer writer(dest, size);
+    try {
+      write_members(writer, boost::pfr::structure_tie(obj));
+    } catch (const insufficient_buffer& e) {
+      return writer.bytes_processed() + e.get_required_bytes();
+    }
+    return writer.bytes_processed();
+  }
+
+  static size_t read(const char* src, size_t size, T& obj) {
+    Reader reader(src, size);
+    try {
+      auto members = boost::pfr::structure_tie(obj);
+      read_members(reader, members);
+    } catch (const insufficient_buffer& e) {
+      return reader.bytes_processed() + e.get_required_bytes();
+    }
+    return reader.bytes_processed();
   }
 };
 
