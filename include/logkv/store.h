@@ -2,12 +2,15 @@
 #define _LOGKV_STORE_H_
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <limits>
 #include <sstream>
 #include <thread>
@@ -144,6 +147,9 @@ public:
     }
   }
 
+  Store(const Store&) = delete;
+  Store& operator=(const Store&) = delete;
+
   /**
    * Get internal buffer size.
    * @return Buffer size.
@@ -250,7 +256,7 @@ public:
             auto ext = path.extension();
             auto stem = path.stem().string();
             if ((ext == ".events" || ext == ".snapshot") &&
-                std::all_of(stem.begin(), stem.end(), ::isdigit)) {
+                isStoreFileStem(stem)) {
               std::filesystem::remove(path);
             }
           }
@@ -387,7 +393,7 @@ public:
       }
       auto stem = entry.path().stem().string();
       if (entry.path().extension() == ".snapshot" &&
-          std::all_of(stem.begin(), stem.end(), ::isdigit)) {
+          isStoreFileStem(stem)) {
         snapshots.push_back(entry.path());
       }
     }
@@ -422,7 +428,7 @@ public:
       if (path.extension() != ".events")
         continue;
       auto stem = path.stem().string();
-      if (!std::all_of(stem.begin(), stem.end(), ::isdigit))
+      if (!isStoreFileStem(stem))
         continue;
       uint64_t fileNum = std::stoull(stem);
       if (fileNum >= time_) {
@@ -553,6 +559,17 @@ private:
     RR_Object_Corrupted = 4
   };
 
+  // The name of a file of the store, without its extension, is a time with
+  // 20 digits that fits in a uint64_t.
+  static bool isStoreFileStem(const std::string& stem) {
+    uint64_t n = 0;
+    const char* end = stem.data() + stem.size();
+    return stem.size() == 20 &&
+           std::all_of(stem.begin(), stem.end(),
+                       [](char c) { return c >= '0' && c <= '9'; }) &&
+           std::from_chars(stem.data(), end, n).ec == std::errc();
+  }
+
   std::string pad(uint64_t n) {
     std::ostringstream oss;
     oss << std::setw(20) << std::setfill('0') << n;
@@ -591,7 +608,7 @@ private:
     if (!events_) {
       throw std::runtime_error("cannot open events file for writing");
     }
-    long pos = ftell(events_);
+    const int64_t pos = tellPos(events_);
     eventsFileSize_ = (pos >= 0) ? static_cast<uint64_t>(pos) : 0;
   }
 
@@ -624,13 +641,12 @@ private:
       }
       IF_CONSTEXPR_REQUIRES_EXPR_EXPR(mapped_type::_logkvStoreSnapshot(false));
       flush(sf, true);
-    } catch (std::exception& ex) {
-      closeFile(sf);
-      try {
-        std::filesystem::remove(tempPath);
-      } catch (...) {
-      }
-      throw ex;
+    } catch (...) {
+      IF_CONSTEXPR_REQUIRES_EXPR_EXPR(mapped_type::_logkvStoreSnapshot(false));
+      fclose(sf);
+      std::error_code ec;
+      std::filesystem::remove(tempPath, ec);
+      throw;
     }
     closeFile(sf);
     try {
@@ -653,7 +669,7 @@ private:
         continue;
       const auto& path = entry.path();
       auto stem = path.stem().string();
-      if (!std::all_of(stem.begin(), stem.end(), ::isdigit))
+      if (!isStoreFileStem(stem))
         continue;
       auto ext = path.extension().string();
       uint64_t fileNum = std::stoull(stem);
