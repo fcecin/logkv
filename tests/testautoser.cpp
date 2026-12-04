@@ -682,6 +682,48 @@ void test_pfr_does_not_take_other_serializers() {
   test_type_serialization(a);
 }
 
+// get_size() must give the size that write() writes, in each mode of the
+// partial serializer: an event in partial mode, an event in full mode, a
+// snapshot, and an empty value.
+void test_partial_get_size_matches_write() {
+  AggregatePartial p;
+  p.owner = "ana";
+  p.balance = 7;
+  const AggregatePartial empty;
+  char buf[64];
+  auto check = [&](const AggregatePartial& v) {
+    const size_t size = logkv::serializer<AggregatePartial>::get_size(v);
+    const size_t written =
+      logkv::serializer<AggregatePartial>::write(buf, sizeof buf, v);
+    ASSERT_EQ(size, written);
+  };
+  check(p);
+  check(empty);
+  AggregatePartial::_setFullSerialization(true);
+  check(p);
+  check(empty);
+  AggregatePartial::_setFullSerialization(false);
+  AggregatePartial::_logkvStoreSnapshot(true);
+  check(p);
+  check(empty);
+  AggregatePartial::_logkvStoreSnapshot(false);
+}
+
+// A partial value inside a std::variant, followed by another member. The
+// variant serializer returns get_size() of the value, so a wrong get_size()
+// moves the position of the next member.
+void test_partial_in_variant() {
+  using V = std::variant<uint8_t, AggregatePartial>;
+  AggregatePartial p;
+  p.owner = "ana";
+  p.balance = 7;
+  AggregatePartial::_setFullSerialization(true);
+  test_type_serialization(std::tuple<V, uint32_t>(V(p), 0xA1B2C3D4u));
+  test_type_serialization(
+    std::tuple<V, uint32_t>(V(AggregatePartial()), 0xA1B2C3D4u));
+  AggregatePartial::_setFullSerialization(false);
+}
+
 void test_bool_type() {
   test_type_serialization(false);
   test_type_serialization(true);
@@ -805,6 +847,8 @@ int main() {
 
   RUN_TEST(test_pfr_automatic_serialization);
   RUN_TEST(test_pfr_does_not_take_other_serializers);
+  RUN_TEST(test_partial_get_size_matches_write);
+  RUN_TEST(test_partial_in_variant);
 
   RUN_TEST(test_variant_type);
   RUN_TEST(test_bool_type);

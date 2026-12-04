@@ -40,11 +40,16 @@ struct serializer<
   static size_t get_size(const T& obj) {
     bool isSnapshot = T::_logkvStoreSnapshot();
     bool full = isSnapshot || T::_getFullSerialization();
+    size_t headerSize = isSnapshot ? 0 : sizeof(uint8_t);
+    if (!isSnapshot && is_empty(obj)) {
+      return headerSize;
+    }
     if (full) {
-      return logkv::get_size_for_members(obj._as_const_member_tie());
+      return logkv::get_size_for_members(obj._as_const_member_tie()) +
+             headerSize;
     }
     return logkv::get_size_for_members(obj._as_partial_const_member_tie()) +
-           (isSnapshot ? 0 : 1);
+           headerSize;
   }
 
   static size_t write(char* dest, size_t size, const T& obj) {
