@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 # logkv is header-only; the store is Windows-guarded (forkSave degrades to a
 # synchronous snapshot off POSIX). Build the crc32c dep + compile and run the
