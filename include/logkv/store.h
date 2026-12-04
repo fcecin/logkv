@@ -458,6 +458,8 @@ public:
       }
       expectedTime = eventTime + 1;
     }
+    writeOffset_ = 0;
+    readOffset_ = 0;
     loaded_ = true;
     if (corrupted) {
       save(StoreSaveMode::syncSave);
