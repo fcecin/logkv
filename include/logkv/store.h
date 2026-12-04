@@ -125,7 +125,8 @@ public:
    */
   Store(const std::string& dir, int flags = StoreFlags::none,
         size_t bufferSize = DefaultBufferSize)
-      : flags_(flags), buffer_(checkBufferSize(bufferSize)) {
+      : flags_(flags), buffer_(checkBufferSize(bufferSize)),
+        bufferSize_(bufferSize) {
     if (!logkv::serializer<mapped_type>::is_empty(emptyValue_)) {
       throw std::runtime_error(
         std::string("detected a non-empty default-constructed value for a "
@@ -169,6 +170,16 @@ public:
       writeFrame(events_);
     }
     buffer_.resize(size);
+    bufferSize_ = size;
+  }
+
+  /**
+   * Shrinks the internal buffer back to its set size. Keeps buffered events.
+   */
+  void trimBuffer() {
+    std::vector<char> fresh(std::max(bufferSize_, writeOffset_));
+    std::memcpy(fresh.data(), buffer_.data(), writeOffset_);
+    buffer_.swap(fresh);
   }
 
   /**
@@ -526,6 +537,7 @@ private:
   FILE* events_ = nullptr;
   int flags_ = StoreFlags::none;
   std::vector<char> buffer_;
+  size_t bufferSize_;
   size_t writeOffset_ = 0;
   size_t readOffset_ = 0;
   uint64_t replayEnd_ = std::numeric_limits<uint64_t>::max();
