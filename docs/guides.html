@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Guides · logkv</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav class="top">
+  <span class="name">logkv</span>
+  <a href="index.html">Home</a>
+  <a href="tutorial.html">Tutorial</a>
+  <a class="here" href="guides.html">Guides</a>
+  <a href="durability.html">Durability</a>
+  <a href="file-format.html">File format</a>
+  <a href="reference/store.html">Reference</a>
+</nav>
+<main>
+
+<h1>Guides</h1>
+<ul>
+  <li><a href="#atomic">Make a group of updates atomic</a></li>
+  <li><a href="#own-type">Store values of your own types</a></li>
+  <li><a href="#zero">Keep a value that can be zero</a></li>
+  <li><a href="#custom">Write a serializer by hand</a></li>
+  <li><a href="#partial">Log only part of a value</a></li>
+  <li><a href="#in-place">Change a value in place</a></li>
+  <li><a href="#direct">Change the map with no events</a></li>
+  <li><a href="#save-mode">Choose a save mode</a></li>
+  <li><a href="#fork">Write the snapshot in a child process</a></li>
+  <li><a href="#large">Store a large value</a></li>
+  <li><a href="#threads">Use a store from more than one thread</a></li>
+</ul>
+
+<h2 id="atomic">Make a group of updates atomic</h2>
+<p>The store writes events in <em>frames</em>: a frame is the content of the buffer at one flush, with a checksum. On load, the store applies either all of a frame's events or none of them, so updates that must happen together belong in one frame.</p>
+<ol>
+  <li>Calculate the number of bytes that the updates add to the buffer. Use <code>logkv::serializer&lt;T&gt;::get_size()</code> for each key and each value.</li>
+  <li>If <code>getBufferWriteRemaining()</code> is less than that number, call <code>flush()</code>. This starts a new frame.</li>
+  <li>Do the updates.</li>
+  <li>Call <code>flush()</code>.</li>
+</ol>
+<p>The example moves 30 from <code>alice</code> to <code>bob</code>.</p>
+<p class="file">docs/examples/atomic-group.cpp</p>
+<!-- include: examples/atomic-group.cpp -->
+<pre><code>// atomic-group.cpp: put the two updates of a transfer in the same frame,
+// then cut the end of the frame to show that a reload applies neither update.
+#include &lt;logkv/store.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;filesystem&gt;
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+
+using Store = logkv::Store&lt;std::map, std::string, uint64_t&gt;;
+
+// The number of bytes that one update of `key` to `value` adds to the buffer.
+size_t updateSize(const std::string&amp; key, uint64_t value) {
+  return logkv::serializer&lt;std::string&gt;::get_size(key) +
+         logkv::serializer&lt;uint64_t&gt;::get_size(value);
+}
+
+void transfer(Store&amp; store, const std::string&amp; from, const std::string&amp; to,
+              uint64_t amount) {
+  const uint64_t newFrom = store[from] - amount;
+  const uint64_t newTo = store[to] + amount;
+  // If the two updates do not fit in the buffer, start a new frame now.
+  // Then the two updates go into the same frame.
+  if (store.getBufferWriteRemaining() &lt;
+      updateSize(from, newFrom) + updateSize(to, newTo)) {
+    store.flush();
+  }
+  store.update(from, newFrom);
+  store.update(to, newTo);
+  store.flush();
+}
+
+void print(const char* title, Store&amp; store) {
+  std::cout &lt;&lt; title &lt;&lt; ": alice=" &lt;&lt; store["alice"]
+            &lt;&lt; " bob=" &lt;&lt; store["bob"] &lt;&lt; "\n";
+}
+
+int main() {
+  {
+    Store store("data", logkv::StoreFlags::createDir);
+    store.update("alice", 100);
+    store.update("bob", 0);
+    store.flush();
+    transfer(store, "alice", "bob", 30);
+    print("before the crash", store);
+  }
+  // Simulate a crash during the write of the last frame:
+  // remove the last byte of the events file.
+  const auto events = std::filesystem::path("data") / "00000000000000000000.events";
+  std::filesystem::resize_file(events, std::filesystem::file_size(events) - 1);
+  {
+    Store store("data", logkv::StoreFlags::deferLoad);
+    const bool clean = store.load();
+    std::cout &lt;&lt; "load() returned " &lt;&lt; (clean ? "true" : "false") &lt;&lt; "\n";
+    print("after the reload", store);
+  }
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/atomic-group.expected</p>
+<!-- include: examples/atomic-group.expected -->
+<pre><code>before the crash: alice=70 bob=30
+load() returned false
+after the reload: alice=100 bob=0</code></pre>
+<!-- /include -->
+</div>
+<div class="note"><p>The group must fit in the buffer, or it is split across frames. Use <code>setBufferSize()</code> to make the buffer larger.</p></div>
+
+<h2 id="own-type">Store values of your own types</h2>
+<p>For a class of your own, there are two ways:</p>
+<ul>
+  <li>Derive the class from <code>logkv::AutoSerializableObject&lt;T&gt;</code> and list the members to write with <code>AUTO_SERIALIZABLE_MEMBERS</code>, in the order they are written.</li>
+  <li>For an aggregate (a struct with public members and no constructors), include <code>&lt;logkv/autoser/pfr.h&gt;</code>. It serializes all members in declaration order.</li>
+</ul>
+<p>Each member type needs a serializer too. <code>&lt;logkv/store.h&gt;</code> covers integers, <code>std::string</code> and byte vectors; other types need their header, such as <code>&lt;logkv/autoser/pushback.h&gt;</code> for a <code>std::vector</code> of strings. The <a href="reference/autoser.html">autoser reference</a> lists them.</p>
+<p class="file">docs/examples/own-type.cpp</p>
+<!-- include: examples/own-type.cpp -->
+<pre><code>// own-type.cpp: store values of your own types with automatic serialization.
+#include &lt;logkv/autoser.h&gt;
+#include &lt;logkv/autoser/pfr.h&gt;
+#include &lt;logkv/autoser/pushback.h&gt;
+#include &lt;logkv/store.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+// A class: list the members to serialize, in order.
+struct Player : logkv::AutoSerializableObject&lt;Player&gt; {
+  std::string name;
+  uint32_t level = 0;
+  std::vector&lt;std::string&gt; items;
+  AUTO_SERIALIZABLE_MEMBERS(name, level, items)
+};
+
+// An aggregate: &lt;logkv/autoser/pfr.h&gt; serializes all its members.
+struct Point {
+  int32_t x;
+  int32_t y;
+};
+
+int main() {
+  {
+    logkv::Store&lt;std::map, uint64_t, Player&gt; players("players",
+                                                     logkv::StoreFlags::createDir);
+    Player p;
+    p.name = "ana";
+    p.level = 7;
+    p.items = {"map", "lamp"};
+    players.update(1, p);
+    players.flush();
+
+    logkv::Store&lt;std::map, std::string, Point&gt; points("points",
+                                                      logkv::StoreFlags::createDir);
+    points.update("home", Point{3, 4});
+    points.update("origin", Point{0, 0});  // all members are empty
+    points.flush();
+  }
+  {
+    logkv::Store&lt;std::map, uint64_t, Player&gt; players("players");
+    const Player&amp; p = players[1];
+    std::cout &lt;&lt; p.name &lt;&lt; " level " &lt;&lt; p.level &lt;&lt; " items " &lt;&lt; p.items.size()
+              &lt;&lt; "\n";
+
+    logkv::Store&lt;std::map, std::string, Point&gt; points("points");
+    std::cout &lt;&lt; "points after reload: " &lt;&lt; points().size() &lt;&lt; "\n";
+    std::cout &lt;&lt; "has origin: " &lt;&lt; points().count("origin") &lt;&lt; "\n";
+  }
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/own-type.expected</p>
+<!-- include: examples/own-type.expected -->
+<pre><code>ana level 7 items 2
+points after reload: 1
+has origin: 0</code></pre>
+<!-- /include -->
+</div>
+<div class="caution"><p>A value whose members are all empty (zero, for numbers) counts as no entry, so <code>Point{0, 0}</code> disappears on reload.</p></div>
+<p>A default-constructed value must be empty, or the store's constructor throws <code>std::runtime_error</code>.</p>
+
+<h2 id="zero">Keep a value that can be zero</h2>
+<p>Use <code>std::optional&lt;int64_t&gt;</code> as the value type. It costs one extra byte per value.</p>
+<p class="file">docs/examples/zero-value.cpp</p>
+<!-- include: examples/zero-value.cpp -->
+<pre><code>// zero-value.cpp: keep a value that can be zero, with std::optional.
+#include &lt;logkv/store.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;optional&gt;
+#include &lt;string&gt;
+
+int main() {
+  using Plain = logkv::Store&lt;std::map, std::string, int64_t&gt;;
+  using Optional = logkv::Store&lt;std::map, std::string, std::optional&lt;int64_t&gt;&gt;;
+  {
+    Plain plain("plain", logkv::StoreFlags::createDir);
+    plain.update("count", 0);  // 0 is the empty value of int64_t
+    plain.flush();
+
+    Optional opt("optional", logkv::StoreFlags::createDir);
+    opt.update("count", 0);  // a present 0 is not empty
+    opt.update("gone", std::nullopt);  // no value is the empty value
+    opt.flush();
+  }
+  Plain plain("plain");
+  Optional opt("optional");
+  std::cout &lt;&lt; "int64_t: count is there: " &lt;&lt; plain().count("count") &lt;&lt; "\n";
+  std::cout &lt;&lt; "std::optional&lt;int64_t&gt;: count is there: " &lt;&lt; opt().count("count")
+            &lt;&lt; ", value " &lt;&lt; *opt["count"] &lt;&lt; "\n";
+  std::cout &lt;&lt; "std::optional&lt;int64_t&gt;: gone is there: " &lt;&lt; opt().count("gone")
+            &lt;&lt; "\n";
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/zero-value.expected</p>
+<!-- include: examples/zero-value.expected -->
+<pre><code>int64_t: count is there: 0
+std::optional&lt;int64_t&gt;: count is there: 1, value 0
+std::optional&lt;int64_t&gt;: gone is there: 0</code></pre>
+<!-- /include -->
+</div>
+<p>In a <code>bool</code> store, <code>false</code> is "no key".</p>
+
+<h2 id="custom">Write a serializer by hand</h2>
+<p>Specialize <code>logkv::serializer&lt;T&gt;</code> with four static functions: <code>get_size()</code>, <code>is_empty()</code>, <code>write()</code> and <code>read()</code>. The <a href="reference/serializer.html">serializer reference</a> has the rules. When <code>write()</code> or <code>read()</code> gets a buffer that is too small, it does nothing and returns the size it needs.</p>
+<p class="file">docs/examples/custom-serializer.cpp</p>
+<!-- include: examples/custom-serializer.cpp -->
+<pre><code>// custom-serializer.cpp: write the serializer of a type by hand.
+#include &lt;logkv/store.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+
+enum class Color : uint8_t { none = 0, red, green, blue };
+
+namespace logkv {
+template &lt;&gt; struct serializer&lt;Color&gt; {
+  static size_t get_size(const Color&amp;) { return 1; }
+  // The empty value. The store treats a key with this value as absent.
+  static bool is_empty(const Color&amp; c) { return c == Color::none; }
+  static size_t write(char* dest, size_t size, const Color&amp; c) {
+    if (size &lt; 1) {
+      return 1;  // not enough space: write nothing, return the size needed
+    }
+    dest[0] = static_cast&lt;char&gt;(c);
+    return 1;
+  }
+  static size_t read(const char* src, size_t size, Color&amp; c) {
+    if (size &lt; 1) {
+      return 1;  // not enough bytes: change nothing, return the size needed
+    }
+    c = static_cast&lt;Color&gt;(src[0]);
+    return 1;
+  }
+};
+} // namespace logkv
+
+int main() {
+  using Store = logkv::Store&lt;std::map, std::string, Color&gt;;
+  {
+    Store store("data", logkv::StoreFlags::createDir);
+    store.update("sky", Color::blue);
+    store.update("grass", Color::green);
+    store.flush();
+  }
+  Store store("data");
+  for (const auto&amp; [key, color] : store) {
+    std::cout &lt;&lt; key &lt;&lt; " = " &lt;&lt; static_cast&lt;int&gt;(color) &lt;&lt; "\n";
+  }
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/custom-serializer.expected</p>
+<!-- include: examples/custom-serializer.expected -->
+<pre><code>grass = 2
+sky = 3</code></pre>
+<!-- /include -->
+</div>
+
+<h2 id="partial">Log only part of a value</h2>
+<p>Include <code>&lt;logkv/autoser/partial.h&gt;</code>, derive the class from <code>logkv::AutoPartialSerializableObject&lt;T&gt;</code>, list all members with <code>AUTO_SERIALIZABLE_MEMBERS</code>, and list the members your updates change with <code>AUTO_PARTIAL_SERIALIZABLE_MEMBERS</code>.</p>
+<ul>
+  <li>By default, an update event holds only the partial members.</li>
+  <li>After <code>T::_setFullSerialization(true)</code>, update events hold all members. The setting is per thread and starts as <code>false</code>; the setting of the thread that calls <code>update()</code> applies.</li>
+  <li>A snapshot always holds all members.</li>
+</ul>
+<p class="file">docs/examples/partial.cpp</p>
+<!-- include: examples/partial.cpp -->
+<pre><code>// partial.cpp: log only the small members of a value on each update.
+#include &lt;logkv/autoser/partial.h&gt;
+#include &lt;logkv/store.h&gt;
+
+#include &lt;cstdint&gt;
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+
+struct Account : logkv::AutoPartialSerializableObject&lt;Account&gt; {
+  std::string owner;
+  std::string history;  // large, and changes rarely
+  uint64_t balance = 0;
+  // All members: snapshots, and updates in full mode.
+  AUTO_SERIALIZABLE_MEMBERS(owner, history, balance)
+  // Only these members: updates in partial mode, which is the default.
+  AUTO_PARTIAL_SERIALIZABLE_MEMBERS(balance)
+};
+
+using Store = logkv::Store&lt;std::map, uint64_t, Account&gt;;
+
+void print(Store&amp; store, uint64_t id) {
+  const Account&amp; a = store[id];
+  std::cout &lt;&lt; "  " &lt;&lt; id &lt;&lt; ": owner=\"" &lt;&lt; a.owner &lt;&lt; "\" history=\""
+            &lt;&lt; a.history &lt;&lt; "\" balance=" &lt;&lt; a.balance &lt;&lt; "\n";
+}
+
+int main() {
+  {
+    Store store("data", logkv::StoreFlags::createDir);
+    Account a;
+    a.owner = "ana";
+    a.history = "opened";
+    a.balance = 10;
+
+    // Key 1: the first update is in full mode, so the event has all members.
+    Account::_setFullSerialization(true);
+    store.update(1, a);
+    Account::_setFullSerialization(false);
+
+    // Key 2: the first update is in partial mode, so the event has only
+    // the balance.
+    store.update(2, a);
+
+    // A partial update of key 1: the event has only the new balance.
+    a.balance = 25;
+    a.history = "opened, paid 15";
+    store.update(1, a);
+    store.flush();
+
+    std::cout &lt;&lt; "in memory:\n";
+    print(store, 1);
+    print(store, 2);
+  }
+  Store store("data");
+  std::cout &lt;&lt; "after reload:\n";
+  print(store, 1);
+  print(store, 2);
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/partial.expected</p>
+<!-- include: examples/partial.expected -->
+<pre><code>in memory:
+  1: owner="ana" history="opened, paid 15" balance=25
+  2: owner="ana" history="opened" balance=10
+after reload:
+  1: owner="ana" history="opened" balance=25
+  2: owner="" history="" balance=10</code></pre>
+<!-- /include -->
+</div>
+<p>The output shows two consequences:</p>
+<ul>
+  <li>A change to a member that is not partial reaches the disk only at the next <code>save()</code>.</li>
+  <li>When a partial event is replayed for a key that is not in the map, the store default-constructs the value and reads only the partial members into it. Write the first event of a new key after <code>T::_setFullSerialization(true)</code>.</li>
+</ul>
+
+<h2 id="in-place">Change a value in place</h2>
+<p>To change a value in the map, get an iterator with <code>find()</code>, change the value through it, and call <code>persist(it)</code>, which logs the value as it is now.</p>
+<p class="file">docs/examples/in-place.cpp</p>
+<!-- include: examples/in-place.cpp -->
+<pre><code>// in-place.cpp: change a value through an iterator, then log it with persist().
+#include &lt;logkv/store.h&gt;
+
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+
+using Store = logkv::Store&lt;std::map, std::string, std::string&gt;;
+
+int main() {
+  {
+    Store store("data", logkv::StoreFlags::createDir);
+    store.update("greeting", "hello");
+    auto it = store.find("greeting");
+    it-&gt;second += ", world";  // change the value in the map
+    store.persist(it);        // write an event with the new value
+    store.flush();
+  }
+  Store store("data");
+  std::cout &lt;&lt; store["greeting"] &lt;&lt; "\n";
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/in-place.expected</p>
+<!-- include: examples/in-place.expected -->
+<pre><code>hello, world</code></pre>
+<!-- /include -->
+</div>
+
+<h2 id="direct">Change the map with no events</h2>
+<p><code>store()</code> and <code>getObjects()</code> return the map itself, and changes made through them are not logged. Make the changes, then call <code>save()</code>, because only a snapshot keeps them.</p>
+<p class="file">docs/examples/direct-map.cpp</p>
+<!-- include: examples/direct-map.cpp -->
+<pre><code>// direct-map.cpp: change the map directly, with no events, then save().
+#include &lt;logkv/store.h&gt;
+
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+
+using Store = logkv::Store&lt;std::map, std::string, std::string&gt;;
+
+int main() {
+  {
+    Store store("data", logkv::StoreFlags::createDir);
+    store()["a"] = "1";  // no event
+    store.flush();       // the buffer is empty, so this writes nothing
+  }
+  {
+    Store store("data");
+    std::cout &lt;&lt; "after flush: " &lt;&lt; store().count("a") &lt;&lt; " key\n";
+    store()["a"] = "1";  // no event
+    store.save();        // the snapshot has the whole map
+  }
+  Store store("data");
+  std::cout &lt;&lt; "after save: " &lt;&lt; store().count("a") &lt;&lt; " key\n";
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/direct-map.expected</p>
+<!-- include: examples/direct-map.expected -->
+<pre><code>after flush: 0 key
+after save: 1 key</code></pre>
+<!-- /include -->
+</div>
+
+<h2 id="save-mode">Choose a save mode</h2>
+<p>The mode decides where the snapshot is written and where the old files are deleted.</p>
+<table>
+  <tr><th>Mode</th><th>Snapshot</th><th>Deletion of the old files</th><th>Use it when</th></tr>
+  <tr><td><code>syncSave</code> (default)</td><td>In the calling thread</td><td>In the calling thread</td><td>You can afford the pause, or it is the last save before changing the store's directory or reopening it.</td></tr>
+  <tr><td><code>asyncClear</code></td><td>In the calling thread</td><td>In a detached thread</td><td>Deleting the old files is slow and <code>save()</code> must not wait for it. The snapshot is complete when <code>save()</code> returns. Also good for the last save before the process exits, if old files may stay behind.</td></tr>
+  <tr><td><code>forkSave</code></td><td>In a child process</td><td>In the child process</td><td>The map is large and the program must keep running during the snapshot. POSIX only.</td></tr>
+</table>
+<div class="caution"><p>Right after an <code>asyncClear</code> save, do not call <a href="reference/store.html#store"><code>setDirectory()</code></a>, and do not reopen the same directory with <a href="reference/store.html#flags"><code>StoreFlags::deleteData</code></a>.</p></div>
+
+<h2 id="fork">Write the snapshot in a child process</h2>
+<p>With <code>StoreSaveMode::forkSave</code>, <code>save()</code> forks. The child writes the snapshot of the map as it was at the fork and deletes the old files, while the parent opens a new events file and returns at once. <code>save()</code> returns the child's process ID.</p>
+<p class="file">docs/examples/fork-save.cpp</p>
+<!-- include: examples/fork-save.cpp -->
+<pre><code>// fork-save.cpp: write the snapshot in a child process, and keep working.
+// docs-check: posix-only
+#include &lt;logkv/store.h&gt;
+
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+
+using Store = logkv::Store&lt;std::map, std::string, std::string&gt;;
+
+int main() {
+  {
+    Store store("data", logkv::StoreFlags::createDir);
+    store.update("a", "1");
+    // The child writes the snapshot of the map as it is now. The parent does
+    // not wait for it: the store collects the child at its next forkSave.
+    store.save(logkv::StoreSaveMode::forkSave);
+    // The parent continues at once. This update goes to the new events file.
+    store.update("b", "2");
+    store.flush();
+  }
+  // A reload has both keys, from the snapshot or from the events files.
+  Store store("data");
+  std::cout &lt;&lt; "keys after reload: " &lt;&lt; store().size() &lt;&lt; "\n";
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/fork-save.expected</p>
+<!-- include: examples/fork-save.expected -->
+<pre><code>keys after reload: 2</code></pre>
+<!-- /include -->
+</div>
+<ul>
+  <li>Do not wait for the child yourself. The store reaps its exited children at each <code>forkSave</code>, and if your program also waits, the store could later reap an unrelated child that reused the same process ID.</li>
+  <li>If the child fails, it exits with status 1 and the old files stay.</li>
+  </ul>
+
+<h2 id="large">Store a large value</h2>
+<p>A frame holds at most <code>Store::MaxBufferSize</code> bytes (512 MiB minus 1), and every serialized key and value must fit in one frame. A larger value makes the store print an error and call <code>std::abort()</code>, so check the serialized size before storing a large value.</p>
+<p class="file">docs/examples/big-value.cpp</p>
+<!-- include: examples/big-value.cpp -->
+<pre><code>// big-value.cpp: check the size of a value before you store it.
+#include &lt;logkv/store.h&gt;
+
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+
+using Store = logkv::Store&lt;std::map, std::string, std::string&gt;;
+
+// A value larger than `Store::MaxBufferSize` stops the process with abort().
+bool fits(const std::string&amp; value) {
+  return logkv::serializer&lt;std::string&gt;::get_size(value) &lt;=
+         Store::MaxBufferSize;
+}
+
+int main() {
+  Store store("data", logkv::StoreFlags::createDir);
+  std::string value(1000, 'x');
+  if (fits(value)) {
+    store.update("small", value);
+  }
+  store.flush();
+  std::cout &lt;&lt; "MaxBufferSize: " &lt;&lt; Store::MaxBufferSize &lt;&lt; " bytes\n";
+  std::cout &lt;&lt; "stored: " &lt;&lt; store().count("small") &lt;&lt; "\n";
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/big-value.expected</p>
+<!-- include: examples/big-value.expected -->
+<pre><code>MaxBufferSize: 536870911 bytes
+stored: 1</code></pre>
+<!-- /include -->
+</div>
+<p>The serializers have their own limits: a <code>std::string</code> or byte vector over 1 GiB, or a container with more than 268435456 elements, makes the serializer throw <code>std::runtime_error</code>.</p>
+
+<h2 id="threads">Use a store from more than one thread</h2>
+<p>A store has no lock, so use it from one thread at a time, or guard every call with your own mutex.</p>
+
+</main>
+<footer>logkv documentation</footer>
+</body>
+</html>

@@ -1,0 +1,6 @@
+in memory:
+  1: owner="ana" history="opened, paid 15" balance=25
+  2: owner="ana" history="opened" balance=10
+after reload:
+  1: owner="ana" history="opened" balance=25
+  2: owner="" history="" balance=10

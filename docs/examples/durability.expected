@@ -1,0 +1,18 @@
+update(), no flush(), destroy the store
+    -> the key is not there
+update(), flush()
+    -> the key is there
+change the map directly, flush()
+    -> the key is not there
+change the map directly, save()
+    -> the key is there
+update(), erase(), flush()
+    -> the key is not there
+update() with the empty value, flush()
+    -> in memory: 1 key, after a reload: the key is not there
+two frames, then the last byte of the file is cut
+    -> load() returns false, first: 1, second: 0, files: 00000000000000000001.events (0), 00000000000000000001.snapshot (11)
+one frame, then 7 bytes of garbage
+    -> load() returns false, first: 1, files: 00000000000000000001.events (0), 00000000000000000001.snapshot (11)
+a store made with deleteData calls setDirectory("d9-other")
+    -> the key is not there

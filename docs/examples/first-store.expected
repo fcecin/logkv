@@ -1,0 +1,8 @@
+after flush:
+  00000000000000000000.events  47 bytes
+after load:
+  apple = red
+  cherry = red
+after save:
+  00000000000000000001.events  0 bytes
+  00000000000000000001.snapshot  24 bytes

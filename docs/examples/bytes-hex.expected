@@ -1,0 +1,7 @@
+size: 3
+hex: 68693f
+HEX: 68693F
+decoded: hi?
+bad hex: Hex string has invalid characters
+CRC16 (XMODEM): 31c3
+CRC32C: e3069283

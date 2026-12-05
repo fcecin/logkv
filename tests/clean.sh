@@ -21,3 +21,4 @@ rm -f garbagetail
 rm -rf garbagetaildata
 rm -f buffersize
 rm -rf buffersizedata
+rm -rf ../build/docs-examples

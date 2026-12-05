@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>logkv</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav class="top">
+  <span class="name">logkv</span>
+  <a class="here" href="index.html">Home</a>
+  <a href="tutorial.html">Tutorial</a>
+  <a href="guides.html">Guides</a>
+  <a href="durability.html">Durability</a>
+  <a href="file-format.html">File format</a>
+  <a href="reference/store.html">Reference</a>
+</nav>
+<main>
+
+<h1>logkv</h1>
+
+<div class="caution"><p>The file format and the API of logkv can change.</p></div>
+
+<h2 id="what">How it works</h2>
+<p>You pick the map type: <code>std::map</code>, <code>std::unordered_map</code>, <code>boost::unordered_flat_map</code> or any other associative container. A <code>logkv::Store</code> holds one map of that type, and your program reads it directly.</p>
+<p>Each <code>update()</code> or <code>erase()</code> appends an event to the events file. <code>save()</code> writes a snapshot of the whole map and deletes the older files.</p>
+
+<h2 id="what-you-need">Requirements</h2>
+<ul>
+    <li>The Boost headers.</li>
+  <li>The <a href="https://github.com/google/crc32c">crc32c</a> library. The CMake file of logkv fetches it.</li>
+  <li>A POSIX system for <code>StoreSaveMode::forkSave</code>, which saves in a child process.</li>
+</ul>
+<p>logkv is header-only: a program includes <code>&lt;logkv/store.h&gt;</code>, and the headers of any other types it stores. To use it from CMake, add your checkout with <code>add_subdirectory</code> and link to the target <code>logkv</code>, as this application does:</p>
+<p class="file">docs/examples/cmake/CMakeLists.txt</p>
+<!-- include: examples/cmake/CMakeLists.txt -->
+<pre><code>cmake_minimum_required(VERSION 3.14)
+project(app CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# LOGKV_DIR is the directory of your logkv checkout.
+add_subdirectory(${LOGKV_DIR} logkv)
+
+add_executable(app main.cpp)
+target_link_libraries(app PRIVATE logkv)</code></pre>
+<!-- /include -->
+
+<h2 id="first-look">A first program</h2>
+<p class="file">docs/examples/cmake/main.cpp</p>
+<!-- include: examples/cmake/main.cpp -->
+<pre><code>#include &lt;logkv/store.h&gt;
+
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+
+int main() {
+  logkv::Store&lt;std::map, std::string, std::string&gt; store(
+    "data", logkv::StoreFlags::createDir);
+  store.update("built", "with cmake");
+  store.flush();
+  std::cout &lt;&lt; store["built"] &lt;&lt; "\n";
+}</code></pre>
+<!-- /include -->
+
+<h2 id="pages">Contents</h2>
+<div class="cards">
+  <a href="tutorial.html"><b>Tutorial</b><span>Make a store, change it, reopen it, and look at the files it writes.</span></a>
+  <a href="guides.html"><b>Guides</b><span>Atomic groups, your own types, partial updates, forked saves, and large values.</span></a>
+  <a href="durability.html"><b>Durability</b><span>What survives a crash after each call, and how <code>load()</code> recovers.</span></a>
+  <a href="file-format.html"><b>File format</b><span>The files in the data directory, byte by byte.</span></a>
+  <a href="reference/store.html"><b>Reference: store.h</b><span><code>Store</code>, its flags and its save modes.</span></a>
+  <a href="reference/serializer.html"><b>Reference: serializer.h</b><span>Requirements for key and value types.</span></a>
+  <a href="reference/autoser.html"><b>Reference: autoser</b><span>The serializers that logkv supplies, and their byte formats.</span></a>
+  <a href="reference/bytes.html"><b>Reference: bytes.h, hex.h, crc.h</b><span>Byte arrays, hex conversion and checksums.</span></a>
+</div>
+
+<h2 id="tested">The examples are tested</h2>
+<p>Every code block and every output block on these pages is a file in <code>docs/examples/</code>. The test suite compiles and runs each example on Linux, macOS and Windows, and checks that the pages show the same code and output.</p>
+
+</main>
+<footer>logkv documentation</footer>
+</body>
+</html>

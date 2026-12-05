@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Durability · logkv</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav class="top">
+  <span class="name">logkv</span>
+  <a href="index.html">Home</a>
+  <a href="tutorial.html">Tutorial</a>
+  <a href="guides.html">Guides</a>
+  <a class="here" href="durability.html">Durability</a>
+  <a href="file-format.html">File format</a>
+  <a href="reference/store.html">Reference</a>
+</nav>
+<main>
+
+<h1>Durability</h1>
+
+<h2 id="path">Where a change is after each call</h2>
+<p>A change starts in the process's memory, in the map and in the store's <em>buffer</em>. Each call below moves it closer to the disk.</p>
+<table>
+  <tr><th>After</th><th>The change is in</th><th>Survives a process crash</th><th>Survives a power loss</th></tr>
+  <tr><td><code>update()</code>, <code>erase()</code>, <code>persist()</code></td><td>The map and the buffer</td><td>No</td><td>No</td></tr>
+  <tr><td><code>flush()</code></td><td>The events file, in the OS page cache</td><td>Yes</td><td>Not guaranteed</td></tr>
+  <tr><td><code>flush(true)</code></td><td>The events file, on disk (<code>fsync</code>)</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td><code>save()</code></td><td>The snapshot file, on disk (<code>fsync</code>)</td><td>Yes</td><td>Yes, with one exception (see below)</td></tr>
+</table>
+<p><code>flush()</code> writes the buffer to the events file as one <em>frame</em>: a header with a size and a checksum, then the events. The store also writes a frame, without <code>fsync</code>, whenever its buffer fills up.</p>
+<div class="note"><p>A save writes the snapshot to a temporary file, syncs it, and renames it to <code>N.snapshot</code>. Then it deletes the old files, the snapshot and events files numbered below N. The rename and the deletions become durable only with an <code>fsync</code> on the directory itself, which logkv does not do.</p>
+<p>If, after a power loss, the deletions reached the disk and the rename did not, the directory has no snapshot and the store loads an empty map.</p></div>
+
+<h2 id="reload">What a reload sees</h2>
+<p>This program changes stores in several ways and then reopens them.</p>
+<p class="file">docs/examples/durability.cpp</p>
+<!-- include: examples/durability.cpp -->
+<pre><code>// durability.cpp: what a reload finds after each way to change a store.
+// Each case uses its own directory. A reload is a new Store on that directory.
+#include &lt;logkv/store.h&gt;
+
+#include &lt;filesystem&gt;
+#include &lt;fstream&gt;
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+
+using Store = logkv::Store&lt;std::map, std::string, std::string&gt;;
+namespace fs = std::filesystem;
+using logkv::StoreFlags;
+
+std::string files(const std::string&amp; dir) {
+  std::map&lt;std::string, std::uintmax_t&gt; sorted;
+  for (const auto&amp; e : fs::directory_iterator(dir)) {
+    sorted[e.path().filename().string()] = e.file_size();
+  }
+  std::string out;
+  for (const auto&amp; [name, size] : sorted) {
+    out += (out.empty() ? "" : ", ") + name + " (" + std::to_string(size) + ")";
+  }
+  return out;
+}
+
+void row(const std::string&amp; change, const std::string&amp; result) {
+  std::cout &lt;&lt; change &lt;&lt; "\n    -&gt; " &lt;&lt; result &lt;&lt; "\n";
+}
+
+std::string after(const std::string&amp; dir, const std::string&amp; key) {
+  Store store(dir);
+  return store().count(key) ? "the key is there" : "the key is not there";
+}
+
+int main() {
+  { Store s("d1", StoreFlags::createDir); s.update("k", "v"); }
+  row("update(), no flush(), destroy the store", after("d1", "k"));
+
+  { Store s("d2", StoreFlags::createDir); s.update("k", "v"); s.flush(); }
+  row("update(), flush()", after("d2", "k"));
+
+  { Store s("d3", StoreFlags::createDir); s()["k"] = "v"; s.flush(); }
+  row("change the map directly, flush()", after("d3", "k"));
+
+  { Store s("d4", StoreFlags::createDir); s()["k"] = "v"; s.save(); }
+  row("change the map directly, save()", after("d4", "k"));
+
+  { Store s("d5", StoreFlags::createDir); s.update("k", "v"); s.erase("k"); s.flush(); }
+  row("update(), erase(), flush()", after("d5", "k"));
+
+  {
+    Store s("d6", StoreFlags::createDir);
+    s.update("k", "");
+    s.flush();
+    std::cout &lt;&lt; "update() with the empty value, flush()\n    -&gt; in memory: "
+              &lt;&lt; s().count("k") &lt;&lt; " key, ";
+  }
+  std::cout &lt;&lt; "after a reload: " &lt;&lt; after("d6", "k") &lt;&lt; "\n";
+
+  // A crash cuts the last frame: remove its last byte.
+  {
+    Store s("d7", StoreFlags::createDir);
+    s.update("first", "1");
+    s.flush();
+    s.update("second", "2");
+    s.flush();
+  }
+  fs::resize_file("d7/00000000000000000000.events",
+                  fs::file_size("d7/00000000000000000000.events") - 1);
+  {
+    Store s("d7", StoreFlags::deferLoad);
+    const bool clean = s.load();
+    row("two frames, then the last byte of the file is cut",
+        std::string("load() returns ") + (clean ? "true" : "false") +
+          ", first: " + std::to_string(s().count("first")) +
+          ", second: " + std::to_string(s().count("second")) +
+          ", files: " + files("d7"));
+  }
+
+  // A crash leaves garbage after the last frame. The garbage header says
+  // that a payload of 536870911 bytes follows.
+  {
+    Store s("d8", StoreFlags::createDir);
+    s.update("first", "1");
+    s.flush();
+  }
+  {
+    std::ofstream f("d8/00000000000000000000.events", std::ios::binary | std::ios::app);
+    const char garbage[] = {char(0xDF), char(0xFF), char(0xFF), char(0xFF), 0, 0, 0};
+    f.write(garbage, sizeof garbage);
+  }
+  {
+    Store s("d8", StoreFlags::deferLoad);
+    const bool clean = s.load();
+    row("one frame, then 7 bytes of garbage",
+        std::string("load() returns ") + (clean ? "true" : "false") +
+          ", first: " + std::to_string(s().count("first")) +
+          ", files: " + files("d8"));
+  }
+
+  // The flags of the constructor stay for each later setDirectory().
+  {
+    Store other("d9-other", StoreFlags::createDir);
+    other.update("k", "v");
+    other.flush();
+  }
+  {
+    Store s("d9", StoreFlags::createDir | StoreFlags::deleteData);
+    s.setDirectory("d9-other");
+  }
+  row("a store made with deleteData calls setDirectory(\"d9-other\")",
+      after("d9-other", "k"));
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/durability.expected</p>
+<!-- include: examples/durability.expected -->
+<pre><code>update(), no flush(), destroy the store
+    -&gt; the key is not there
+update(), flush()
+    -&gt; the key is there
+change the map directly, flush()
+    -&gt; the key is not there
+change the map directly, save()
+    -&gt; the key is there
+update(), erase(), flush()
+    -&gt; the key is not there
+update() with the empty value, flush()
+    -&gt; in memory: 1 key, after a reload: the key is not there
+two frames, then the last byte of the file is cut
+    -&gt; load() returns false, first: 1, second: 0, files: 00000000000000000001.events (0), 00000000000000000001.snapshot (11)
+one frame, then 7 bytes of garbage
+    -&gt; load() returns false, first: 1, files: 00000000000000000001.events (0), 00000000000000000001.snapshot (11)
+a store made with deleteData calls setDirectory("d9-other")
+    -&gt; the key is not there</code></pre>
+<!-- /include -->
+</div>
+<p>The output shows these rules:</p>
+<ul>
+  <li>A change that is only in the buffer is lost when the store is destroyed.</li>
+  <li>A change made directly to the map through <code>store()</code> is not logged. Only a snapshot keeps it.</li>
+  <li>A key whose value is empty stays in the map until the next reload, and then it is gone.</li>
+  <li>The constructor's <a href="reference/store.html#flags">flags</a> also apply to every later <code>setDirectory()</code>. A store created with <code>StoreFlags::deleteData</code> deletes the snapshot and events files of every directory it moves to.</li>
+</ul>
+
+<h2 id="recovery">How load() recovers</h2>
+<p><code>load()</code> works like this:</p>
+<ol>
+  <li>If the snapshot with the highest number is damaged, it throws <code>std::runtime_error</code>.</li>
+  <li>It replays, in order, every events file numbered from the snapshot's number up.</li>
+    <li>If an events file has a damaged frame, it applies the frames before it, deletes the file, notes that the files were not clean, and goes on.</li>
+  <li>If the files were not clean, it calls <code>save(StoreSaveMode::syncSave)</code>, which writes a new snapshot and deletes the files it just read.</li>
+</ol>
+<p><code>load()</code> returns <code>true</code> if the files were clean, and <code>false</code> otherwise.</p>
+<p>A frame is damaged when its checksum is wrong or when the file ends before the frame does.</p>
+
+<h3>Garbage after the last frame</h3>
+<p>A crash can leave bytes after the last frame that are not a valid frame, and their "header" can claim any size up to 512 MiB. <code>load()</code> compares that size with the bytes left in the file. If the frame would run past the end of the file, it is treated as truncated, and no memory is allocated for it.</p>
+
+<h3>A crash during save()</h3>
+<ul>
+  <li><b>Before the rename.</b> The old files are intact, and a reload uses them. A file named <code>tmp_snapshot_...</code> is left in the directory. <code>load()</code> ignores it and nothing deletes it; you can remove it when no save is running.</li>
+  <li><b>After the rename, before the deletions.</b> The new snapshot and the old files are all there. A reload uses the new snapshot and the events files from its number up, and the next save deletes the old files.</li>
+  <li><b>A failed <code>forkSave</code> child.</b> The old files stay, and the parent keeps writing events to a new events file. A reload uses the old snapshot and all the events files, so nothing is lost.</li>
+</ul>
+
+<h2 id="memory">Memory</h2>
+<p>A store's buffer grows when a single key or value is larger than the buffer, up to 512 MiB minus 1, and <a href="reference/store.html"><code>trimBuffer()</code></a> shrinks it again. During a <code>forkSave</code>, every memory page the parent writes is copied.</p>
+
+</main>
+<footer>logkv documentation</footer>
+</body>
+</html>

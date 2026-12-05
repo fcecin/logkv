@@ -1,0 +1,3 @@
+int64_t: count is there: 0
+std::optional<int64_t>: count is there: 1, value 0
+std::optional<int64_t>: gone is there: 0

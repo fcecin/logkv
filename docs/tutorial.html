@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tutorial: your first store · logkv</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav class="top">
+  <span class="name">logkv</span>
+  <a href="index.html">Home</a>
+  <a class="here" href="tutorial.html">Tutorial</a>
+  <a href="guides.html">Guides</a>
+  <a href="durability.html">Durability</a>
+  <a href="file-format.html">File format</a>
+  <a href="reference/store.html">Reference</a>
+</nav>
+<main>
+
+<h1>Tutorial: your first store</h1>
+
+<h2>Set up a project</h2>
+<p>You need a project that can include <code>&lt;logkv/store.h&gt;</code>. The <a href="index.html#what-you-need">home page</a> has a CMake project that does this. Put the program below in its <code>main.cpp</code>.</p>
+
+<h2>The program</h2>
+<p class="file">docs/examples/first-store.cpp</p>
+<!-- include: examples/first-store.cpp -->
+<pre><code>// first-store.cpp: make a store, change it, close it, and open it again.
+#include &lt;logkv/store.h&gt;
+
+#include &lt;filesystem&gt;
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+
+using Store = logkv::Store&lt;std::map, std::string, std::string&gt;;
+
+// Print the name and the size of each file in the directory, in name order.
+void listFiles(const std::string&amp; dir) {
+  std::map&lt;std::string, std::uintmax_t&gt; files;
+  for (const auto&amp; entry : std::filesystem::directory_iterator(dir)) {
+    files[entry.path().filename().string()] = entry.file_size();
+  }
+  for (const auto&amp; [name, size] : files) {
+    std::cout &lt;&lt; "  " &lt;&lt; name &lt;&lt; "  " &lt;&lt; size &lt;&lt; " bytes\n";
+  }
+}
+
+int main() {
+  {
+    // Make the directory "data" if it does not exist, then load it.
+    Store store("data", logkv::StoreFlags::createDir);
+    store.update("apple", "red");
+    store.update("banana", "yellow");
+    store.update("cherry", "red");
+    store.erase("banana");
+    // Write the buffered events to the events file.
+    // The destructor does not do this.
+    store.flush();
+    std::cout &lt;&lt; "after flush:\n";
+    listFiles("data");
+  }
+  {
+    // Open the same directory. The constructor loads the data.
+    Store store("data");
+    std::cout &lt;&lt; "after load:\n";
+    for (const auto&amp; [key, value] : store) {
+      std::cout &lt;&lt; "  " &lt;&lt; key &lt;&lt; " = " &lt;&lt; value &lt;&lt; "\n";
+    }
+    // Write a snapshot of the map, and delete the older files.
+    store.save();
+    std::cout &lt;&lt; "after save:\n";
+    listFiles("data");
+  }
+}</code></pre>
+<!-- /include -->
+
+<p>The program does three things:</p>
+<ol>
+  <li><b>Creates a store.</b> <code>Store&lt;std::map, std::string, std::string&gt;</code> keeps a <code>std::map</code> from strings to strings. <code>StoreFlags::createDir</code> creates the directory <code>data</code> if it does not exist.</li>
+  <li><b>Changes it.</b> Each <code>update()</code> and <code>erase()</code> changes the map and adds an event to the store's buffer. <code>flush()</code> writes the buffer to the events file. The destructor does not flush, so without <code>flush()</code> these changes would be lost.</li>
+  <li><b>Opens it again.</b> A second store on <code>data</code> replays the events file, so its map has the same entries. Then <code>save()</code> writes a snapshot of the map and deletes the old events file.</li>
+</ol>
+
+<h2>Run it</h2>
+<p>Run the program in an empty directory. It prints:</p>
+<div class="out">
+<p class="file">docs/examples/first-store.expected</p>
+<!-- include: examples/first-store.expected -->
+<pre><code>after flush:
+  00000000000000000000.events  47 bytes
+after load:
+  apple = red
+  cherry = red
+after save:
+  00000000000000000001.events  0 bytes
+  00000000000000000001.snapshot  24 bytes</code></pre>
+<!-- /include -->
+</div>
+
+<h2>The files</h2>
+<p>Each file is named with a 20-digit number and ends in <code>.events</code> or <code>.snapshot</code>. The number starts at 0, and each <code>save()</code> adds 1.</p>
+<ul>
+  <li>After <code>flush()</code>, <code>00000000000000000000.events</code> holds the four changes.</li>
+  <li>After <code>save()</code>, <code>00000000000000000001.snapshot</code> holds the two entries of the map, and the new, empty <code>00000000000000000001.events</code> receives the next changes.</li>
+</ul>
+
+<h2>Next steps</h2>
+<ul>
+  <li><a href="durability.html">Durability</a> explains what survives a crash after each call.</li>
+  <li><a href="guides.html">Guides</a> shows how to store your own types and how to make a group of updates atomic.</li>
+  </ul>
+
+</main>
+<footer>logkv documentation</footer>
+</body>
+</html>

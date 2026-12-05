@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bytes.h, hex.h, crc.h · logkv reference</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav class="top">
+  <span class="name">logkv</span>
+  <a href="../index.html">Home</a>
+  <a href="../tutorial.html">Tutorial</a>
+  <a href="../guides.html">Guides</a>
+  <a href="../durability.html">Durability</a>
+  <a href="../file-format.html">File format</a>
+  <a href="store.html">store.h</a>
+  <a href="serializer.html">serializer.h</a>
+  <a href="autoser.html">autoser</a>
+  <a class="here" href="bytes.html">bytes, hex, crc</a>
+</nav>
+<main>
+
+<h1><code>&lt;logkv/bytes.h&gt;</code>, <code>&lt;logkv/hex.h&gt;</code>, <code>&lt;logkv/crc.h&gt;</code></h1>
+
+<h2 id="example">Example</h2>
+<p class="file">docs/examples/bytes-hex.cpp</p>
+<!-- include: examples/bytes-hex.cpp -->
+<pre><code>// bytes-hex.cpp: byte arrays, hex text and checksums.
+#include &lt;logkv/bytes.h&gt;
+#include &lt;logkv/crc.h&gt;
+
+#include &lt;cstdio&gt;
+#include &lt;iostream&gt;
+#include &lt;stdexcept&gt;
+
+// logkv::Bytes is std::vector&lt;char&gt;, so argument-dependent lookup does not
+// find the operator&lt;&lt; of namespace logkv. Bring it in.
+using logkv::operator&lt;&lt;;
+
+int main() {
+  logkv::Bytes b = logkv::makeBytes("hi?");
+  std::cout &lt;&lt; "size: " &lt;&lt; b.size() &lt;&lt; "\n";
+  std::cout &lt;&lt; "hex: " &lt;&lt; logkv::bytesEncodeHex(b) &lt;&lt; "\n";
+  std::cout &lt;&lt; "HEX: " &lt;&lt; logkv::bytesEncodeHex(b, true) &lt;&lt; "\n";
+  std::cout &lt;&lt; "decoded: " &lt;&lt; logkv::bytesDecodeHex("68693F") &lt;&lt; "\n";
+  try {
+    logkv::bytesDecodeHex("6g");
+  } catch (const std::invalid_argument&amp; e) {
+    std::cout &lt;&lt; "bad hex: " &lt;&lt; e.what() &lt;&lt; "\n";
+  }
+
+  // The standard check input of CRC algorithms.
+  const char check[] = "123456789";
+  std::printf("CRC16 (XMODEM): %04x\n", logkv::computeCRC16(check, 9));
+  std::printf("CRC32C: %08x\n", logkv::computeCRC32(check, 9));
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/bytes-hex.expected</p>
+<!-- include: examples/bytes-hex.expected -->
+<pre><code>size: 3
+hex: 68693f
+HEX: 68693F
+decoded: hi?
+bad hex: Hex string has invalid characters
+CRC16 (XMODEM): 31c3
+CRC32C: e3069283</code></pre>
+<!-- /include -->
+</div>
+
+<h2 id="bytes"><code>&lt;logkv/bytes.h&gt;</code></h2>
+
+<h3>Types</h3>
+<dl class="api">
+  <dt>using Bytes = std::vector&lt;char&gt;;</dt>
+  <dd>A byte array. It can be a key or a value of a store. Its serializer is in <a href="autoser.html#bytes"><code>&lt;logkv/autoser/bytes.h&gt;</code></a>, which <code>&lt;logkv/store.h&gt;</code> includes.</dd>
+  <dt>using Hash = std::vector&lt;std::byte&gt;;</dt>
+  <dd>A byte array that holds a hash, such as a digest. Its <code>hash_value()</code> (below) reuses the first bytes of that hash.</dd>
+</dl>
+
+<h3>Hashes for unordered maps</h3>
+<dl class="api">
+  <dt>size_t hash_value(const Bytes&amp; b);</dt>
+  <dd>The FNV-1a hash of the bytes.</dd>
+  <dt>size_t hash_value(const Hash&amp; h);</dt>
+  <dd>The first <code>sizeof(size_t)</code> bytes of <code>h</code> as a <code>size_t</code>, padded with zeros if <code>h</code> is shorter.</dd>
+  <dt>template &lt;&gt; struct std::hash&lt;logkv::Bytes&gt;;<br>template &lt;&gt; struct std::hash&lt;logkv::Hash&gt;;</dt>
+  <dd>Call <code>hash_value()</code>, so <code>Bytes</code> and <code>Hash</code> work as <code>std::unordered_map</code> keys. The Boost unordered containers find <code>hash_value()</code> on their own.</dd>
+</dl>
+
+<h3>Conversions</h3>
+<dl class="api">
+  <dt>Bytes makeBytes(const char* str);<br>Bytes makeBytes(const std::string&amp; str);</dt>
+  <dd>Returns the bytes of the string, with no terminating zero. A null pointer gives an empty array.</dd>
+  <dt>Bytes hashToBytes(const Hash&amp; h);<br>Hash bytesToHash(const Bytes&amp; b);</dt>
+  <dd>Convert between the two types by copying the bytes.</dd>
+  <dt>Bytes bytesEncodeHex(const char* data, size_t size, bool upper = false);</dt>
+  <dd>Returns the bytes as hex text, two characters per byte, in a <code>Bytes</code>. With <code>upper</code>, the letters are upper case. Overloads take a <code>std::string</code>, <code>Bytes</code> or <code>Hash</code>.</dd>
+  <dt>Bytes bytesDecodeHex(const char* hexData, size_t hexSize);</dt>
+  <dd>Returns the bytes that the hex text encodes, accepting either letter case. Throws <code>std::invalid_argument</code> if the length is odd or a character is not a hex digit. Overloads take a <code>std::string</code>, <code>Bytes</code> or <code>Hash</code>.</dd>
+</dl>
+
+<h3>Output</h3>
+<dl class="api">
+  <dt>std::ostream&amp; operator&lt;&lt;(std::ostream&amp; os, const Bytes&amp; b);<br>std::ostream&amp; operator&lt;&lt;(std::ostream&amp; os, const Hash&amp; h);</dt>
+  <dd>Write the raw bytes, not hex. Because these operators live in namespace <code>logkv</code> while <code>Bytes</code> and <code>Hash</code> are <code>std</code> types, code outside namespace <code>logkv</code> does not find them: add <code>using logkv::operator&lt;&lt;;</code>, as the example does.</dd>
+</dl>
+
+<h2 id="hex"><code>&lt;logkv/hex.h&gt;</code></h2>
+<p>Included by <code>&lt;logkv/bytes.h&gt;</code>.</p>
+<dl class="api">
+  <dt>void encodeHex(char* dest, size_t dest_len, const char* src, size_t src_len, bool upper = false);</dt>
+  <dd>Writes the hex text of <code>src_len</code> bytes to <code>dest</code>: <code>2 * src_len</code> characters, with no terminating zero. Throws <code>std::invalid_argument</code> if <code>dest_len</code> is too small, or if a pointer is null and <code>src_len</code> is not 0.</dd>
+  <dt>void decodeHex(char* dest, size_t dest_len, const char* src, size_t src_len);</dt>
+  <dd>Writes the <code>src_len / 2</code> bytes of the hex text to <code>dest</code>. Throws <code>std::invalid_argument</code> if <code>src_len</code> is odd, if a character is not a hex digit, if <code>dest_len</code> is too small, or if a pointer is null and <code>src_len</code> is not 0.</dd>
+</dl>
+
+<h2 id="crc"><code>&lt;logkv/crc.h&gt;</code></h2>
+<dl class="api">
+  <dt>uint16_t computeCRC16(const void* data, size_t len);</dt>
+  <dd>CRC-16/XMODEM. The check value of <code>"123456789"</code> is <code>0x31c3</code>.</dd>
+  <dt>uint32_t computeCRC32(const void* data, size_t len);</dt>
+  <dd>CRC-32C (Castagnoli), from the crc32c library. The check value of <code>"123456789"</code> is <code>0xe3069283</code>.</dd>
+</dl>
+
+</main>
+<footer>logkv documentation</footer>
+</body>
+</html>

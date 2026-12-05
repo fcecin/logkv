@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>autoser · logkv reference</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav class="top">
+  <span class="name">logkv</span>
+  <a href="../index.html">Home</a>
+  <a href="../tutorial.html">Tutorial</a>
+  <a href="../guides.html">Guides</a>
+  <a href="../durability.html">Durability</a>
+  <a href="../file-format.html">File format</a>
+  <a href="store.html">store.h</a>
+  <a href="serializer.html">serializer.h</a>
+  <a class="here" href="autoser.html">autoser</a>
+  <a href="bytes.html">bytes, hex, crc</a>
+</nav>
+<main>
+
+<h1>autoser: the supplied serializers</h1>
+<p class="lead">Include the header for each type your keys and values use:</p>
+
+<table>
+  <tr><th>Header</th><th>Types</th></tr>
+  <tr><td><a href="#autoser"><code>&lt;logkv/autoser.h&gt;</code></a></td><td>Integers, <code>bool</code>, <code>VarUint</code>, byte spans, <code>std::array</code>, <code>std::pair</code>, <code>std::tuple</code>, <code>std::variant</code>, <code>std::optional</code>, <code>AutoSerializableObject</code> (a base class for your own classes), <code>composite_traits</code> (for a class that you cannot change)</td></tr>
+  <tr><td><a href="#bytes"><code>&lt;logkv/autoser/bytes.h&gt;</code></a></td><td><code>std::string</code>, byte vectors</td></tr>
+  <tr><td><a href="#pushback"><code>&lt;logkv/autoser/pushback.h&gt;</code></a></td><td><code>std::vector</code>, <code>std::deque</code>, <code>std::list</code></td></tr>
+  <tr><td><a href="#associative"><code>&lt;logkv/autoser/associative.h&gt;</code></a></td><td><code>std::map</code>, <code>std::set</code>, <code>std::unordered_map</code>, <code>std::unordered_set</code></td></tr>
+  <tr><td><a href="#asio"><code>&lt;logkv/autoser/asio.h&gt;</code></a></td><td><code>boost::asio::ip::address</code>, <code>boost::asio::ip::basic_endpoint</code></td></tr>
+  <tr><td><a href="#pfr"><code>&lt;logkv/autoser/pfr.h&gt;</code></a></td><td>Aggregates, with Boost.PFR</td></tr>
+  <tr><td><a href="#partial"><code>&lt;logkv/autoser/partial.h&gt;</code></a></td><td><code>AutoPartialSerializableObject</code> (a base class for a value whose update events hold only some members)</td></tr>
+</table>
+<p><code>&lt;logkv/store.h&gt;</code> includes <code>&lt;logkv/autoser/bytes.h&gt;</code>, which includes <code>&lt;logkv/autoser.h&gt;</code>.</p>
+
+<h2 id="bytes-example">Serialized bytes</h2>
+<p>This program prints the bytes each serializer writes, and whether <code>is_empty()</code> considers the value <a href="serializer.html#empty">empty</a>.</p>
+<p class="file">docs/examples/autoser-bytes.cpp</p>
+<!-- include: examples/autoser-bytes.cpp -->
+<pre><code>// autoser-bytes.cpp: the bytes that the supplied serializers write.
+#include &lt;logkv/autoser.h&gt;
+#include &lt;logkv/autoser/asio.h&gt;
+#include &lt;logkv/autoser/associative.h&gt;
+#include &lt;logkv/autoser/bytes.h&gt;
+#include &lt;logkv/autoser/pushback.h&gt;
+
+#include &lt;array&gt;
+#include &lt;cstdint&gt;
+#include &lt;cstdio&gt;
+#include &lt;iostream&gt;
+#include &lt;map&gt;
+#include &lt;optional&gt;
+#include &lt;string&gt;
+#include &lt;tuple&gt;
+#include &lt;variant&gt;
+#include &lt;vector&gt;
+
+template &lt;typename T&gt; void show(const char* what, const T&amp; value) {
+  std::vector&lt;char&gt; buf(logkv::serializer&lt;T&gt;::get_size(value));
+  logkv::serializer&lt;T&gt;::write(buf.data(), buf.size(), value);
+  std::printf("%-44s", what);
+  for (char c : buf) {
+    std::printf(" %02x", static_cast&lt;unsigned char&gt;(c));
+  }
+  std::printf("   empty: %s\n", logkv::serializer&lt;T&gt;::is_empty(value) ? "yes" : "no");
+}
+
+int main() {
+  namespace ip = boost::asio::ip;
+  show("uint16_t 0x1234", uint16_t{0x1234});
+  show("int32_t -2", int32_t{-2});
+  show("bool false", false);
+  show("bool true", true);
+  show("VarUint&lt;uint64_t&gt; 300", logkv::VarUint&lt;uint64_t&gt;{300});
+  show("std::string \"hi\"", std::string("hi"));
+  show("std::string \"\"", std::string());
+  show("std::array&lt;uint8_t, 3&gt; {1, 2, 3}", std::array&lt;uint8_t, 3&gt;{1, 2, 3});
+  show("std::array&lt;uint16_t, 2&gt; {1, 2}", std::array&lt;uint16_t, 2&gt;{1, 2});
+  show("std::vector&lt;uint16_t&gt; {1, 2}", std::vector&lt;uint16_t&gt;{1, 2});
+  show("std::map&lt;std::string, uint8_t&gt; {a: 1}", std::map&lt;std::string, uint8_t&gt;{{"a", 1}});
+  show("std::pair&lt;uint8_t, uint8_t&gt; {1, 0}", std::pair&lt;uint8_t, uint8_t&gt;{1, 0});
+  show("std::tuple&lt;uint8_t, std::string&gt; {0, \"\"}", std::tuple&lt;uint8_t, std::string&gt;{0, ""});
+  show("std::variant&lt;uint8_t, std::string&gt; \"x\"", std::variant&lt;uint8_t, std::string&gt;{std::string("x")});
+  show("std::variant&lt;uint8_t, std::string&gt; 0", std::variant&lt;uint8_t, std::string&gt;{uint8_t{0}});
+  show("std::optional&lt;int32_t&gt; (no value)", std::optional&lt;int32_t&gt;());
+  show("std::optional&lt;int32_t&gt; 0", std::optional&lt;int32_t&gt;(0));
+  show("std::optional&lt;bool&gt; false", std::optional&lt;bool&gt;(false));
+  show("ip::address 10.0.0.1", ip::address(ip::make_address_v4("10.0.0.1")));
+  show("ip::udp::endpoint 10.0.0.1:80", ip::udp::endpoint(ip::make_address_v4("10.0.0.1"), 80));
+  show("ip::address 0.0.0.0", ip::address(ip::make_address_v4("0.0.0.0")));
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/autoser-bytes.expected</p>
+<!-- include: examples/autoser-bytes.expected -->
+<pre><code>uint16_t 0x1234                              12 34   empty: no
+int32_t -2                                   ff ff ff fe   empty: no
+bool false                                   00   empty: yes
+bool true                                    01   empty: no
+VarUint&lt;uint64_t&gt; 300                        ac 02   empty: no
+std::string "hi"                             02 68 69   empty: no
+std::string ""                               00   empty: yes
+std::array&lt;uint8_t, 3&gt; {1, 2, 3}             01 02 03   empty: no
+std::array&lt;uint16_t, 2&gt; {1, 2}               00 01 00 02   empty: no
+std::vector&lt;uint16_t&gt; {1, 2}                 02 00 01 00 02   empty: no
+std::map&lt;std::string, uint8_t&gt; {a: 1}        01 01 61 01   empty: no
+std::pair&lt;uint8_t, uint8_t&gt; {1, 0}           01 00   empty: no
+std::tuple&lt;uint8_t, std::string&gt; {0, ""}     00 00   empty: yes
+std::variant&lt;uint8_t, std::string&gt; "x"       01 01 78   empty: no
+std::variant&lt;uint8_t, std::string&gt; 0         00 00   empty: yes
+std::optional&lt;int32_t&gt; (no value)            00   empty: yes
+std::optional&lt;int32_t&gt; 0                     01 00 00 00 00   empty: no
+std::optional&lt;bool&gt; false                    01 00   empty: no
+ip::address 10.0.0.1                         01 0a 00 00 01   empty: no
+ip::udp::endpoint 10.0.0.1:80                01 0a 00 00 01 00 50   empty: no
+ip::address 0.0.0.0                          01 00 00 00 00   empty: yes</code></pre>
+<!-- /include -->
+</div>
+
+<h2 id="autoser"><code>&lt;logkv/autoser.h&gt;</code></h2>
+
+<h3>Integers</h3>
+<p>Each integral type except <code>bool</code>: <code>sizeof(T)</code> bytes, high byte first. Empty: 0.</p>
+
+<h3>bool</h3>
+<p>1 byte: <code>00</code> for <code>false</code>, <code>01</code> for <code>true</code>. <code>read()</code> throws <code>std::runtime_error</code> for any other byte. Empty: <code>false</code>, so a key whose value is <code>false</code> counts as no entry; use <code>std::optional&lt;bool&gt;</code> to keep it.</p>
+
+<h3>VarUint</h3>
+<pre><code>template &lt;typename T&gt; struct VarUint;  // T is an unsigned type</code></pre>
+<p>Holds a value of the unsigned type <code>T</code> and writes it in 7-bit groups, low bits first, with bit 7 set in every byte but the last: 300 is <code>ac 02</code>. Empty: 0. <code>VarUint</code> converts to and from <code>T</code>, and its <code>read()</code> throws <code>std::runtime_error</code> if the value does not fit in <code>T</code>.</p>
+
+<h3>Byte spans and arrays</h3>
+<ul>
+  <li><code>std::span&lt;T&gt;</code> of a trivial 1-byte type: the bytes, with no length. <code>read()</code> fills the span, so pass one of the size to read. Empty: size 0.</li>
+  <li><code>std::array&lt;T, N&gt;</code> of a trivial 1-byte type: the N bytes. Empty: all bytes are 0.</li>
+  <li><code>std::array&lt;T, N&gt;</code> of other types: the N elements in order. Empty: all elements are empty.</li>
+</ul>
+
+<h3>pair, tuple and variant</h3>
+<ul>
+  <li><code>std::pair</code> and <code>std::tuple</code>: the members in order, with nothing between them. Empty: all members are empty.</li>
+  <li><code>std::variant&lt;Ts...&gt;</code> of at most 256 types: 1 byte with the alternative's index, then the value. Empty: the held value is empty, whatever its type.</li>
+  <li><code>std::monostate</code>: no bytes. Always empty.</li>
+</ul>
+
+<h3>optional</h3>
+<p><code>std::optional&lt;T&gt;</code>: 1 presence byte, <code>00</code> for no value or <code>01</code> for a value, then the value. <code>read()</code> throws <code>std::runtime_error</code> for any other presence byte. Empty: no value. A present value is never empty, even if the value inside is, so <code>std::optional&lt;T&gt;</code> keeps a 0. See the <a href="../guides.html#zero">guide</a>.</p>
+
+<h3>AutoSerializableObject</h3>
+<pre><code>struct T : logkv::AutoSerializableObject&lt;T&gt; {
+  // members
+  AUTO_SERIALIZABLE_MEMBERS(member1, member2, ...)
+};</code></pre>
+<p><code>T</code> is the class itself. The members are written in the order of <code>AUTO_SERIALIZABLE_MEMBERS</code>, with nothing between them. Empty: all listed members are empty. See the <a href="../guides.html#own-type">guide</a>.</p>
+
+<h3>composite_traits</h3>
+<pre><code>template &lt;typename T, typename Enable = void&gt; struct composite_traits;</code></pre>
+<p>Specialize it to serialize a type you cannot change, as a list of members, in the same format as <code>AutoSerializableObject</code>. The specialization has:</p>
+<ul>
+  <li><code>using member_types = std::tuple&lt;...&gt;;</code> The member types.</li>
+  <li><code>static auto get_members_by_value(const T&amp;);</code> Required. Returns a tuple of copies of the members.</li>
+  <li><code>static auto get_members_by_const_reference(const T&amp;);</code> Optional. Returns a tuple of const references, used instead of copies.</li>
+  <li><code>static auto get_members_by_reference(T&amp;);</code> Optional. Returns a tuple of references for <code>read()</code>. Without it, <code>read()</code> reads into a <code>member_types</code> tuple and constructs the object from it, so <code>T</code> needs a constructor that takes the members.</li>
+</ul>
+
+<h3>Writer, Reader and insufficient_buffer</h3>
+<p>Helpers for writing the serializer of a type with many members. <code>Writer w(dest, size)</code> and <code>Reader r(src, size)</code> track a position in the buffer; <code>w.write(x)</code> and <code>r.read(x)</code> call <code>x</code>'s serializer and advance. When the buffer is too small for a member they throw <code>insufficient_buffer</code>, whose <code>get_required_bytes()</code> is what that member needs, while <code>bytes_processed()</code> on the <code>Writer</code> or <code>Reader</code> is what was used before it. So <code>write()</code> and <code>read()</code> catch <code>insufficient_buffer</code> and return <code>bytes_processed() + get_required_bytes()</code>, the size the <a href="serializer.html#serializer">serializer contract</a> asks for.</p>
+
+<h3>Limits</h3>
+<table>
+  <tr><th>Constant</th><th>Value</th><th>Use</th></tr>
+  <tr><td><code>MAX_AUTOSER_BYTES</code></td><td>1073741824 (1 GiB)</td><td>The maximum length of a string or byte vector, in bytes, not counting the length prefix</td></tr>
+  <tr><td><code>MAX_AUTOSER_ITEMS</code></td><td>268435456</td><td>The maximum number of elements in a <a href="#pushback">pushback.h</a> or <a href="#associative">associative.h</a> container</td></tr>
+</table>
+<p>Above a limit, <code>get_size()</code>, <code>write()</code> and <code>read()</code> throw <code>std::runtime_error</code>. The <a href="../file-format.html#frame">frame</a> limit of the store, <code>Store::MaxBufferSize</code>, is smaller than <code>MAX_AUTOSER_BYTES</code>.</p>
+
+<h2 id="bytes"><code>&lt;logkv/autoser/bytes.h&gt;</code></h2>
+<p><code>std::string</code>, and <code>std::vector&lt;T&gt;</code> of a trivial 1-byte type such as <code>logkv::Bytes</code>: the length as a <code>VarUint</code>, then the bytes. Empty: length 0.</p>
+
+<h2 id="pushback"><code>&lt;logkv/autoser/pushback.h&gt;</code></h2>
+<p><code>std::vector&lt;T&gt;</code> (except the byte vectors above), <code>std::deque&lt;T&gt;</code> and <code>std::list&lt;T&gt;</code>: the number of elements as a <code>VarUint</code>, then each element. Empty: no elements.</p>
+
+<h2 id="associative"><code>&lt;logkv/autoser/associative.h&gt;</code></h2>
+<p><code>std::map</code>, <code>std::set</code>, <code>std::unordered_map</code> and <code>std::unordered_set</code>: the number of elements as a <code>VarUint</code>, then each element in the order of iteration. For a map, an element is the key, then the value. Empty: no elements.</p>
+
+<h2 id="asio"><code>&lt;logkv/autoser/asio.h&gt;</code></h2>
+<ul>
+  <li><code>boost::asio::ip::address</code>: 1 address family byte (1 for IPv4, 2 for IPv6), then 4 or 16 bytes. Empty: the unspecified address, <code>0.0.0.0</code> or <code>::</code>.</li>
+  <li><code>boost::asio::ip::basic_endpoint&lt;Protocol&gt;</code>, for example <code>udp::endpoint</code>: the address, then the port as a <code>uint16_t</code>. Empty: the address and the port are both empty.</li>
+</ul>
+<p>The header also adds <code>hash_value()</code> for both types, so they work as keys of the Boost unordered containers, such as <code>boost::unordered_flat_map</code>.</p>
+
+<h2 id="pfr"><code>&lt;logkv/autoser/pfr.h&gt;</code></h2>
+<p>This header makes <code>logkv::serializer</code> apply to any type without a specialization. Such a type must be an aggregate: the serializer writes all its members in order with Boost.PFR, in the same format as <code>composite_traits</code>. Empty: all members are empty.</p>
+<p>Boost.PFR does not support aggregates with base classes. A type with no serializer that is not an aggregate fails to compile in this header.</p>
+
+<h2 id="partial"><code>&lt;logkv/autoser/partial.h&gt;</code></h2>
+<pre><code>struct T : logkv::AutoPartialSerializableObject&lt;T&gt; {
+  // members
+  AUTO_SERIALIZABLE_MEMBERS(all members)
+  AUTO_PARTIAL_SERIALIZABLE_MEMBERS(the members of a partial update)
+};</code></pre>
+<p>A base class with two modes: full serialization writes the members of <code>AUTO_SERIALIZABLE_MEMBERS</code>, and partial serialization only those of <code>AUTO_PARTIAL_SERIALIZABLE_MEMBERS</code>. See the <a href="../guides.html#partial">guide</a>.</p>
+<ul>
+  <li>In a snapshot: all members, with no header.</li>
+  <li>In an event: 1 header byte, then the members. The header is <code>0x00</code> for all members, <code>0x01</code> for the partial members, and <code>0x02</code> for an empty value, with no members after it.</li>
+  <li>An event holds the partial members, unless the writing thread has set <code>T::_setFullSerialization(true)</code>.</li>
+  <li>The store tells the type when a snapshot is being written or read, through <code>T::_logkvStoreSnapshot(bool)</code>.</li>
+  <li>Empty: all members of <code>AUTO_SERIALIZABLE_MEMBERS</code> are empty.</li>
+</ul>
+<p>When a reload replays a partial event, it reads the partial members into the value already in the map and leaves the other members alone. If the key is not in the map, the value starts as <code>T()</code>.</p>
+
+</main>
+<footer>logkv documentation</footer>
+</body>
+</html>

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>serializer.h · logkv reference</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav class="top">
+  <span class="name">logkv</span>
+  <a href="../index.html">Home</a>
+  <a href="../tutorial.html">Tutorial</a>
+  <a href="../guides.html">Guides</a>
+  <a href="../durability.html">Durability</a>
+  <a href="../file-format.html">File format</a>
+  <a href="store.html">store.h</a>
+  <a class="here" href="serializer.html">serializer.h</a>
+  <a href="autoser.html">autoser</a>
+  <a href="bytes.html">bytes, hex, crc</a>
+</nav>
+<main>
+
+<h1><code>&lt;logkv/serializer.h&gt;</code></h1>
+<p class="lead">Serializer requirements for store key and value types.</p>
+
+<h2 id="serializer">struct serializer</h2>
+<pre><code>namespace logkv {
+template &lt;typename T, typename Enable = void&gt; struct serializer;
+}</code></pre>
+<p>This header declares the primary template without defining it. A type can be a store key or value only if <code>serializer&lt;T&gt;</code> is defined for it: by a specialization, or, for an aggregate, by the primary template that <a href="autoser.html"><code>&lt;logkv/autoser/pfr.h&gt;</code></a> defines. A serializer has four static functions:</p>
+<dl class="api">
+  <dt>static size_t get_size(const T&amp; val);</dt>
+  <dd>Returns the number of bytes that <code>write()</code> writes for <code>val</code>.</dd>
+  <dt>static bool is_empty(const T&amp; val);</dt>
+  <dd>Returns <code>true</code> if <code>val</code> is an empty value. The serializer decides which values are empty; see <a href="#empty">the empty value</a>.</dd>
+  <dt>static size_t write(char* dest, size_t size, const T&amp; val);</dt>
+  <dd>Writes <code>val</code> to <code>dest</code> if <code>size</code>, the space in <code>dest</code>, is at least <code>get_size(val)</code>; otherwise writes nothing. Returns <code>get_size(val)</code> either way. May throw <code>std::runtime_error</code> if <code>val</code> is too large for the serializer's format. Each serializer sets its own limit: the <code>std::string</code> serializer, for example, throws above <code>MAX_AUTOSER_BYTES</code>, from <code>get_size()</code> as well.</dd>
+  <dt>static size_t read(const char* src, size_t size, T&amp; val);</dt>
+  <dd>If the first <code>size</code> bytes of <code>src</code> hold a whole value, reads it into <code>val</code> and returns the number of bytes used. Otherwise leaves <code>val</code> unchanged and returns the number of bytes needed, which is more than <code>size</code>. May throw <code>std::runtime_error</code> if the bytes are not a valid value.</dd>
+</dl>
+<p>A return value larger than <code>size</code> therefore always means more bytes are needed, and the store relies on this to grow its buffer. When reading a file, a value always comes from a single <a href="../file-format.html#frame">frame</a>, so a <code>read()</code> that asks for more there means the file is damaged.</p>
+
+<h2 id="empty">The empty value</h2>
+<p>The store has no deletion marker: an empty value marks a deletion.</p>
+<ul>
+  <li><code>erase()</code> writes an event with <code>V{}</code>, so <code>V{}</code> must be empty. The store's constructor checks this and throws <code>std::runtime_error</code> if it is not.</li>
+  <li>When a store loads a file, a pair with an empty value removes its key.</li>
+  <li><code>update()</code> with an empty value keeps the key in the map until the next reload, which drops it.</li>
+</ul>
+<p>A type can have several empty values; the <code>std::variant</code> serializer, for example, reports whether the held value is empty. To keep a value that would be empty, wrap it in <code>std::optional</code>, whose only empty value is <code>std::nullopt</code>.</p>
+
+<h2 id="empty-macro">LOGKV_IS_EMPTY</h2>
+<pre><code>#define LOGKV_IS_EMPTY(val) logkv::serializer&lt;std::decay_t&lt;decltype(val)&gt;&gt;::is_empty(val)</code></pre>
+<p>Calls <code>is_empty()</code> on the serializer of <code>val</code>'s type.</p>
+
+<h2 id="supplied">The serializers that logkv supplies</h2>
+<p>The <a href="autoser.html">autoser headers</a> supply serializers for integers, strings, byte arrays, standard containers, tuples, variants, IP addresses and your own classes.</p>
+
+</main>
+<footer>logkv documentation</footer>
+</body>
+</html>

@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>File format · logkv</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav class="top">
+  <span class="name">logkv</span>
+  <a href="index.html">Home</a>
+  <a href="tutorial.html">Tutorial</a>
+  <a href="guides.html">Guides</a>
+  <a href="durability.html">Durability</a>
+  <a class="here" href="file-format.html">File format</a>
+  <a href="reference/store.html">Reference</a>
+</nav>
+<main>
+
+<h1>File format</h1>
+
+<h2 id="directory">Store directory</h2>
+<p>Each store has a <em>time</em>: a counter that starts at 0 and goes up by 1 with each save.</p>
+<table>
+  <tr><th>Name</th><th>Content</th></tr>
+  <tr><td><code>NNNNNNNNNNNNNNNNNNNN.snapshot</code></td><td>Every entry of the map at time N, as frames.</td></tr>
+  <tr><td><code>NNNNNNNNNNNNNNNNNNNN.events</code></td><td>The updates and erases made after time N, as frames.</td></tr>
+  <tr><td><code>tmp_snapshot_PID_NANOSECONDS_NNNNNNNNNNNNNNNNNNNN</code></td><td>A snapshot being written, or one left behind by a crash.</td></tr>
+</table>
+<p>N is the time as a 20-digit decimal number with leading zeros. A store reads and deletes only files whose name, without the extension, is exactly 20 digits and fits in 64 bits.</p>
+
+<h2 id="frame">A frame</h2>
+<p>Snapshot files and events files are both sequences of frames. A frame is a header followed by a payload.</p>
+<table>
+  <tr><th>Part</th><th>Size</th><th>Content</th></tr>
+  <tr><td>Control byte</td><td>1 byte</td><td>Bits 0 to 4: the low 5 bits of the payload size.<br>Bit 5: 1 if the checksum is CRC32C, 0 if it is CRC16.<br>Bits 6 and 7: the number of extra size bytes, 0 to 3.</td></tr>
+  <tr><td>Extra size bytes</td><td>0 to 3 bytes</td><td>The payload size shifted right by 5 bits, low byte first.</td></tr>
+  <tr><td>Checksum</td><td>2 or 4 bytes</td><td>CRC16 (XMODEM) or CRC32C of the payload, low byte first.</td></tr>
+  <tr><td>Payload</td><td>The payload size</td><td>Keys and values, one after the other.</td></tr>
+</table>
+<p>A payload holds at most 536870911 bytes. The store uses CRC32C for payloads of 512 bytes or more, or for every frame after <code>setForceCRC32(true)</code>, and CRC16 otherwise.</p>
+<p>logkv writes the size bytes and the checksum in the machine's byte order, which is low byte first on x86 and ARM.</p>
+
+<h2 id="payload">The payload</h2>
+<p>A payload holds key-value pairs, each key followed by its value. For a <code>Store&lt;M, K, V&gt;</code>, <a href="reference/serializer.html"><code>logkv::serializer&lt;K&gt;</code></a> writes the keys and <code>logkv::serializer&lt;V&gt;</code> the values; the <a href="reference/autoser.html">autoser reference</a> describes the encodings logkv provides.</p>
+<ul>
+  <li>In an events file, each pair is an update. An erase is a pair whose value is the <em>empty value</em> of <code>V</code>, its default value (<code>""</code> for <code>std::string</code>), and a reload treats it as an erase.</li>
+  <li>In a snapshot file, each pair is an entry of the map. A pair with the empty value can appear, but <code>load()</code> does not add it to the map.</li>
+  <li>A key and its value can be in consecutive frames, when the buffer fills up right after the key. A single key or value is never split across frames.</li>
+</ul>
+
+<h2 id="example">An example</h2>
+<p>This program writes two updates of the key <code>k</code> as two frames, the second with CRC32C, and prints the events file of time 0. Then it saves and prints the resulting snapshot file of time 1.</p>
+<p class="file">docs/examples/file-format.cpp</p>
+<!-- include: examples/file-format.cpp -->
+<pre><code>// file-format.cpp: the bytes of an events file and of a snapshot file.
+#include &lt;logkv/store.h&gt;
+
+#include &lt;cstdio&gt;
+#include &lt;filesystem&gt;
+#include &lt;fstream&gt;
+#include &lt;iostream&gt;
+#include &lt;iterator&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+using Store = logkv::Store&lt;std::map, std::string, std::string&gt;;
+
+void dump(const std::string&amp; path) {
+  std::ifstream f(path, std::ios::binary);
+  std::vector&lt;unsigned char&gt; bytes((std::istreambuf_iterator&lt;char&gt;(f)),
+                                   std::istreambuf_iterator&lt;char&gt;());
+  std::cout &lt;&lt; std::filesystem::path(path).filename().string() &lt;&lt; ":";
+  for (unsigned char b : bytes) {
+    std::printf(" %02x", b);
+    std::fflush(stdout);
+  }
+  std::cout &lt;&lt; "\n";
+}
+
+int main() {
+  Store store("data", logkv::StoreFlags::createDir);
+  store.update("k", "v");
+  store.flush();  // frame 1, CRC16
+  store.setForceCRC32(true);
+  store.update("k", "w");
+  store.flush();  // frame 2, CRC32C
+  dump("data/00000000000000000000.events");
+  store.save();
+  dump("data/00000000000000000001.snapshot");
+}</code></pre>
+<!-- /include -->
+<div class="out">
+<p class="file">docs/examples/file-format.expected</p>
+<!-- include: examples/file-format.expected -->
+<pre><code>00000000000000000000.events: 04 4e 30 01 6b 01 76 24 95 cc 8c d7 01 6b 01 77
+00000000000000000001.snapshot: 24 95 cc 8c d7 01 6b 01 77</code></pre>
+<!-- /include -->
+</div>
+<p>The events file has two frames:</p>
+<table>
+  <tr><th>Bytes</th><th>Meaning</th></tr>
+  <tr><td><code>04</code></td><td>Control byte: payload size 4, CRC16, no extra size bytes.</td></tr>
+  <tr><td><code>4e 30</code></td><td>CRC16 of the payload.</td></tr>
+  <tr><td><code>01 6b</code></td><td>The key: a string of length 1, <code>k</code>.</td></tr>
+  <tr><td><code>01 76</code></td><td>The value: a string of length 1, <code>v</code>.</td></tr>
+  <tr><td><code>24</code></td><td>Control byte: payload size 4, CRC32C (bit 5, 0x20), no extra size bytes.</td></tr>
+  <tr><td><code>95 cc 8c d7</code></td><td>CRC32C of the payload.</td></tr>
+  <tr><td><code>01 6b 01 77</code></td><td>The key <code>k</code>, and the value <code>w</code>.</td></tr>
+</table>
+<p>The snapshot is one frame holding the map's only entry, <code>k</code> = <code>w</code>. CRC32C is still forced on, so it is identical to the second frame of the events file.</p>
+
+</main>
+<footer>logkv documentation</footer>
+</body>
+</html>

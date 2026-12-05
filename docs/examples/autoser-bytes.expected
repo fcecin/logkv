@@ -1,0 +1,21 @@
+uint16_t 0x1234                              12 34   empty: no
+int32_t -2                                   ff ff ff fe   empty: no
+bool false                                   00   empty: yes
+bool true                                    01   empty: no
+VarUint<uint64_t> 300                        ac 02   empty: no
+std::string "hi"                             02 68 69   empty: no
+std::string ""                               00   empty: yes
+std::array<uint8_t, 3> {1, 2, 3}             01 02 03   empty: no
+std::array<uint16_t, 2> {1, 2}               00 01 00 02   empty: no
+std::vector<uint16_t> {1, 2}                 02 00 01 00 02   empty: no
+std::map<std::string, uint8_t> {a: 1}        01 01 61 01   empty: no
+std::pair<uint8_t, uint8_t> {1, 0}           01 00   empty: no
+std::tuple<uint8_t, std::string> {0, ""}     00 00   empty: yes
+std::variant<uint8_t, std::string> "x"       01 01 78   empty: no
+std::variant<uint8_t, std::string> 0         00 00   empty: yes
+std::optional<int32_t> (no value)            00   empty: yes
+std::optional<int32_t> 0                     01 00 00 00 00   empty: no
+std::optional<bool> false                    01 00   empty: no
+ip::address 10.0.0.1                         01 0a 00 00 01   empty: no
+ip::udp::endpoint 10.0.0.1:80                01 0a 00 00 01 00 50   empty: no
+ip::address 0.0.0.0                          01 00 00 00 00   empty: yes

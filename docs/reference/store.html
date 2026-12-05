@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>store.h · logkv reference</title>
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<nav class="top">
+  <span class="name">logkv</span>
+  <a href="../index.html">Home</a>
+  <a href="../tutorial.html">Tutorial</a>
+  <a href="../guides.html">Guides</a>
+  <a href="../durability.html">Durability</a>
+  <a href="../file-format.html">File format</a>
+  <a class="here" href="store.html">store.h</a>
+  <a href="serializer.html">serializer.h</a>
+  <a href="autoser.html">autoser</a>
+  <a href="bytes.html">bytes, hex, crc</a>
+</nav>
+<main>
+
+<h1><code>&lt;logkv/store.h&gt;</code></h1>
+<p>Every program that uses a store includes this header. It includes <code>&lt;logkv/autoser/bytes.h&gt;</code>, so a store with <code>std::string</code>, integer or byte-vector keys and values needs no other logkv header.</p>
+
+<h2 id="flags">enum StoreFlags</h2>
+<p>Flags for the constructor, combined with <code>|</code>. They also apply to every later <code>setDirectory()</code> call.</p>
+<table>
+  <tr><th>Flag</th><th>Value</th><th>Effect</th></tr>
+  <tr><td><code>none</code></td><td>0</td><td>The directory must exist. It is loaded.</td></tr>
+  <tr><td><code>createDir</code></td><td>1</td><td>Create the directory if it does not exist.</td></tr>
+  <tr><td><code>deleteData</code></td><td>2</td><td>Delete the directory's snapshot and events files before loading.</td></tr>
+  <tr><td><code>deferLoad</code></td><td>4</td><td>Do not load an existing directory. You must call <code>load()</code> before using the store. Ignored with <code>deleteData</code>, and when <code>createDir</code> creates the directory.</td></tr>
+</table>
+
+<h2 id="modes">enum StoreSaveMode</h2>
+<p>How <code>save()</code> does its work. The old files are the snapshot and events files numbered below the new snapshot.</p>
+<table>
+  <tr><th>Mode</th><th>Value</th><th>Effect</th></tr>
+  <tr><td><code>asyncClear</code></td><td>0</td><td>Writes the snapshot in the calling thread, and deletes the old files in a detached thread.</td></tr>
+  <tr><td><code>syncSave</code></td><td>1</td><td>Writes the snapshot and deletes the old files in the calling thread.</td></tr>
+  <tr><td><code>forkSave</code></td><td>2</td><td>Writes the snapshot and deletes the old files in a child process. On Windows, the same as <code>asyncClear</code>.</td></tr>
+</table>
+
+<h2 id="store">class Store</h2>
+<pre><code>template &lt;template &lt;typename...&gt; class M, typename K, typename V&gt;
+class Store;</code></pre>
+<p><code>M&lt;K, V&gt;</code> is the map type, for example <code>std::map&lt;K, V&gt;</code>. It needs the interface of the standard associative containers: <code>operator[]</code>, <code>find()</code>, <code>erase()</code>, <code>clear()</code>, <code>begin()</code> and <code>end()</code>. <code>K</code> and <code>V</code> each need a <a href="serializer.html"><code>logkv::serializer</code></a>, and a default-constructed <code>V</code> must be <a href="serializer.html#empty">empty</a>.</p>
+<p>An empty value means "no entry". <code>update()</code> with an empty value keeps the key in memory, but a reload does not bring it back.</p>
+
+<h3>Member types</h3>
+<table>
+  <tr><th>Type</th><th>Definition</th></tr>
+  <tr><td><code>map_type</code></td><td><code>M&lt;K, V&gt;</code></td></tr>
+  <tr><td><code>key_type</code></td><td><code>K</code></td></tr>
+  <tr><td><code>mapped_type</code></td><td><code>V</code></td></tr>
+  <tr><td><code>value_type</code>, <code>iterator</code>, <code>const_iterator</code></td><td>Those of <code>map_type</code></td></tr>
+</table>
+
+<h3>Constants</h3>
+<dl class="api">
+  <dt>static constexpr size_t DefaultBufferSize = 1 &lt;&lt; 19;</dt>
+  <dd>The default event buffer size: 524288 bytes (512 KiB).</dd>
+  <dt>static constexpr size_t MaxBufferSize = (1 &lt;&lt; 29) - 1;</dt>
+  <dd>The maximum size of the buffer, of a <a href="../file-format.html#frame">frame</a> payload, and of a serialized key or value: 536870911 bytes.</dd>
+  <dt>static constexpr size_t MinCRC32PayloadSize = 512;</dt>
+  <dd>Frames with a payload of at least this many bytes use CRC32C. Smaller frames use CRC16.</dd>
+</dl>
+
+<h3>Construction</h3>
+<dl class="api">
+  <dt>Store(const std::string&amp; dir, int flags = StoreFlags::none, size_t bufferSize = DefaultBufferSize);</dt>
+  <dd>Opens the store on <code>dir</code> by calling <code>setDirectory(dir)</code>, which loads it unless <a href="#flags"><code>deferLoad</code></a> applies.<br>
+  Throws <code>std::runtime_error</code> if <code>bufferSize</code> is 0 or larger than <code>MaxBufferSize</code>, if a default-constructed <code>V</code> is not empty, or if <code>setDirectory()</code> throws.</dd>
+  <dt>virtual ~Store();</dt>
+  <dd>Closes the events file. It does <b>not</b> flush the buffer: call <code>flush()</code> first, or the buffered events are lost.</dd>
+</dl>
+
+<h3>The directory</h3>
+<dl class="api">
+  <dt>void setDirectory(const std::string&amp; dir);</dt>
+  <dd>Does nothing if <code>dir</code> is already the current directory. Otherwise it flushes and syncs the buffer to the current events file, then switches to <code>dir</code>:
+  <table>
+    <tr><th><code>dir</code></th><th>Flags</th><th>Result</th></tr>
+    <tr><td>exists</td><td><code>deleteData</code></td><td>Deletes its snapshot and events files, then loads, even with <code>deferLoad</code>.</td></tr>
+    <tr><td>exists</td><td><code>deferLoad</code></td><td>Does not load. Call <code>load()</code>.</td></tr>
+    <tr><td>exists</td><td>neither</td><td>Loads.</td></tr>
+    <tr><td>does not exist</td><td><code>createDir</code></td><td>Creates it and loads, even with <code>deferLoad</code>.</td></tr>
+    <tr><td>does not exist</td><td>no <code>createDir</code></td><td>Throws.</td></tr>
+  </table>
+  Throws <code>std::runtime_error</code> if <code>dir</code> is not a directory, if it does not exist and <code>createDir</code> is not set, or if <code>load()</code> throws.</dd>
+  <dt>std::string getDirectory() const;</dt>
+  <dd>Returns the current directory.</dd>
+  <dt>bool load();</dt>
+  <dd>Clears the map, then loads the last snapshot and replays the events files after it. Returns <code>false</code> if an events file was damaged or one is missing; in that case it also writes a new snapshot. A damaged snapshot throws. See <a href="../durability.html#recovery">recovery</a> for the details.<br>
+  When the constructor or <code>setDirectory()</code> loads the directory, this return value is lost. To find out whether the files were clean, use <code>deferLoad</code> and call <code>load()</code> yourself.<br>
+  Throws <code>std::runtime_error</code> if the snapshot is damaged, or on a file system error.</dd>
+  <dt>bool isLoaded() const;</dt>
+  <dd>Returns <code>true</code> once <code>load()</code> has run for the current directory, even if it returned <code>false</code>, and <code>false</code> after <code>setDirectory()</code> with <code>deferLoad</code> until <code>load()</code> is called.</dd>
+</dl>
+
+<h3>The map</h3>
+<dl class="api">
+  <dt>map_type&amp; operator()();<br>map_type&amp; getObjects();</dt>
+  <dd>Returns the map. Changes made through it are not logged: only the next <code>save()</code> persists them.</dd>
+  <dt>mapped_type&amp; operator[](const key_type&amp; key);</dt>
+  <dd>The map's <code>operator[]</code>: inserts <code>key</code> with the default value if it is missing. Not logged.</dd>
+  <dt>iterator find(const key_type&amp; key);<br>const_iterator find(const key_type&amp; key) const;<br>begin(), end(), cbegin(), cend()</dt>
+  <dd>Forward to the map's functions of the same names.</dd>
+</dl>
+
+<h3>Logged changes</h3>
+<dl class="api">
+  <dt>void update(const key_type&amp; key, const mapped_type&amp; value);</dt>
+  <dd>Writes an update event to the buffer, then sets <code>map[key] = value</code>. If the serializer throws, the map is unchanged.</dd>
+  <dt>void update(iterator it, const mapped_type&amp; value);</dt>
+  <dd>Like <code>update(key, value)</code>, for the entry at <code>it</code>.</dd>
+  <dt>void erase(const key_type&amp; key);</dt>
+  <dd>If <code>key</code> is in the map, writes an event with the empty value and removes the entry. Otherwise does nothing.</dd>
+  <dt>iterator erase(iterator it);</dt>
+  <dd>Writes an event with the empty value for the entry at <code>it</code> and removes it. Returns the iterator to the next entry.</dd>
+  <dt>void persist(iterator it);</dt>
+  <dd>Writes an update event with the current value of the entry at <code>it</code>. Use it after changing a value in place.</dd>
+</dl>
+<div class="caution"><p>If a serialized key or value is larger than <code>MaxBufferSize</code>, these functions print an error and call <code>std::abort()</code>.</p></div>
+
+<h3>The buffer and the events file</h3>
+<dl class="api">
+  <dt>void flush(bool sync = false);</dt>
+  <dd>If the buffer is not empty, writes it to the events file as one frame. With <code>sync</code>, also calls <code>fsync</code> (<code>_commit</code> on Windows). Throws <code>std::runtime_error</code> on a write error.</dd>
+  <dt>size_t getBufferSize() const;</dt>
+  <dd>Returns the buffer size in bytes.</dd>
+  <dt>void setBufferSize(size_t size);</dt>
+  <dd>Flushes the buffer if it is not empty, then sets its size. Throws <code>std::runtime_error</code> if <code>size</code> is 0 or larger than <code>MaxBufferSize</code>.</dd>
+  <dt>void trimBuffer();</dt>
+  <dd>Frees the memory the buffer grew to for a large key, value or frame. The buffer shrinks back to its configured size, or to the size of the buffered events if those are larger. Buffered events are kept. The store never shrinks the buffer on its own, since the next load or snapshot may need the space again.</dd>
+  <dt>size_t getBufferWriteRemaining() const;</dt>
+  <dd>Returns the free space in the buffer. An event that does not fit makes the store flush the buffer as a frame first. See <a href="../guides.html#atomic">Make a group of updates atomic</a>.</dd>
+  <dt>size_t getBufferWriteOffset() const;<br>size_t getBufferReadOffset() const;<br>size_t getBufferReadRemaining() const;</dt>
+  <dd>The write offset is the number of bytes in the buffer. The read offset is used only while loading a file.</dd>
+  <dt>void setForceCRC32(bool force);</dt>
+  <dd>With <code>true</code>, every frame uses CRC32C, including small ones.</dd>
+  <dt>uint64_t getEventsFileSize() const;</dt>
+  <dd>Returns the size of the current events file in bytes, not counting the buffer.</dd>
+  <dt>uint64_t getTime() const;</dt>
+  <dd>Returns the number of the current events file. Each save adds 1.</dd>
+</dl>
+
+<h3>Snapshots</h3>
+<dl class="api">
+  <dt>int save(int mode = StoreSaveMode::syncSave);</dt>
+  <dd>Flushes and syncs the buffer, writes a snapshot of the map, and opens a new events file, both numbered one higher. Then deletes the snapshot and events files with lower numbers. <code>mode</code> sets where the work happens; see <a href="#modes">StoreSaveMode</a>.<br>
+  Returns the child's process ID for <code>forkSave</code> on POSIX, and 0 otherwise.<br>
+  Throws <code>std::runtime_error</code> if the store was never loaded, if <code>fork()</code> fails, or if writing the snapshot fails. With <code>forkSave</code>, a failure in the child gives it exit status 1, and <code>save()</code> does not throw.</dd>
+  <dt>void clear();</dt>
+  <dd>Clears the map and calls <code>save(StoreSaveMode::syncSave)</code>, which leaves an empty snapshot and deletes the older files.</dd>
+</dl>
+
+<h2 id="serializer-hook">Snapshot hook</h2>
+<p>If <code>V</code> has a static function <code>_logkvStoreSnapshot(bool)</code>, the store calls it with <code>true</code> before writing or reading a snapshot, and with <code>false</code> after. The constructor also calls it with <code>false</code>. A serializer can use this to encode values differently in snapshots and in events, as <code>&lt;logkv/autoser/partial.h&gt;</code> does. The calls happen in the thread that writes or reads the snapshot, so keep the state in a <code>thread_local</code> variable.</p>
+
+<h2 id="threads">Threads</h2>
+<p>A store has no lock. Use each store from one thread at a time.</p>
+
+</main>
+<footer>logkv documentation</footer>
+</body>
+</html>
