@@ -614,8 +614,8 @@ private:
   }
 #endif
 
-  // Makes the names created, renamed and deleted in dir durable. Windows has
-  // no such call, and NTFS writes its metadata changes in order.
+  // Makes the names created, renamed and deleted in dir durable. On Windows it
+  // does nothing: NTFS writes its metadata changes in order.
   static void syncDirectory(const std::string& dir) {
 #if !LOGKV_WINDOWS
     int fd = open(dir.c_str(), O_RDONLY);
