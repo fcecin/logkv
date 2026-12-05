@@ -27,6 +27,7 @@
 #include <process.h>
 #include <stdio.h>
 #else
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -596,10 +597,35 @@ private:
 #if LOGKV_WINDOWS
       _commit(_fileno(f));
 #else
-      fsync(fileno(f));
+      syncFd(fileno(f));
 #endif
     }
   }
+
+#if !LOGKV_WINDOWS
+  // On macOS, fsync() does not flush the cache of the drive; F_FULLFSYNC does.
+  static void syncFd(int fd) {
+#if defined(__APPLE__)
+    if (fcntl(fd, F_FULLFSYNC) == 0) {
+      return;
+    }
+#endif
+    fsync(fd);
+  }
+#endif
+
+  // Makes the names created, renamed and deleted in dir durable. Windows has
+  // no such call, and NTFS writes its metadata changes in order.
+  static void syncDirectory(const std::string& dir) {
+#if !LOGKV_WINDOWS
+    int fd = open(dir.c_str(), O_RDONLY);
+    if (fd >= 0) {
+      syncFd(fd);
+      close(fd);
+    }
+#endif
+  }
+
   void closeFile(FILE* f) {
     if (fclose(f) != 0) {
       throw std::runtime_error("cannot close file");
@@ -618,9 +644,13 @@ private:
   void openEventsFile() {
     writeOffset_ = 0;
     auto eventsPath = std::filesystem::path(dir_) / (pad(time_) + ".events");
+    bool isNew = !std::filesystem::exists(eventsPath);
     events_ = fopen(eventsPath.string().c_str(), "ab+");
     if (!events_) {
       throw std::runtime_error("cannot open events file for writing");
+    }
+    if (isNew) {
+      syncDirectory(dir_);
     }
     const int64_t pos = tellPos(events_);
     eventsFileSize_ = (pos >= 0) ? static_cast<uint64_t>(pos) : 0;
@@ -673,6 +703,8 @@ private:
       throw std::runtime_error(std::string("failed to rename snapshot: ") +
                                e.what());
     }
+    // The rename must be on disk before a deletion of the old files is.
+    syncDirectory(dir_);
   }
 
   static void deleteOldSnapshotsAndEvents(const std::string& dir,
