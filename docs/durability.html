@@ -26,12 +26,13 @@
   <tr><th>After</th><th>The change is in</th><th>Survives a process crash</th><th>Survives a power loss</th></tr>
   <tr><td><code>update()</code>, <code>erase()</code>, <code>persist()</code></td><td>The map and the buffer</td><td>No</td><td>No</td></tr>
   <tr><td><code>flush()</code></td><td>The events file, in the OS page cache</td><td>Yes</td><td>Not guaranteed</td></tr>
-  <tr><td><code>flush(true)</code></td><td>The events file, on disk (<code>fsync</code>)</td><td>Yes</td><td>Yes</td></tr>
-  <tr><td><code>save()</code></td><td>The snapshot file, on disk (<code>fsync</code>)</td><td>Yes</td><td>Yes, with one exception (see below)</td></tr>
+  <tr><td><code>flush(true)</code></td><td>The events file, on disk</td><td>Yes</td><td>Yes</td></tr>
+  <tr><td><code>save()</code></td><td>The snapshot file, on disk</td><td>Yes</td><td>Yes, except on FAT and exFAT drives under Windows (see below)</td></tr>
 </table>
 <p><code>flush()</code> writes the buffer to the events file as one <em>frame</em>: a header with a size and a checksum, then the events. The store also writes a frame, without <code>fsync</code>, whenever its buffer fills up.</p>
-<div class="note"><p>A save writes the snapshot to a temporary file, syncs it, and renames it to <code>N.snapshot</code>. Then it deletes the old files, the snapshot and events files numbered below N. The rename and the deletions become durable only with an <code>fsync</code> on the directory itself, which logkv does not do.</p>
-<p>If, after a power loss, the deletions reached the disk and the rename did not, the directory has no snapshot and the store loads an empty map.</p></div>
+<p>A sync is <code>fsync()</code> on Linux, <code>F_FULLFSYNC</code> on macOS, where <code>fsync()</code> does not flush the drive's cache, and <code>_commit()</code> on Windows.</p>
+<div class="note"><p>A save writes the snapshot to a temporary file, syncs it, renames it to <code>N.snapshot</code>, and then syncs the directory itself, so that the rename is on disk before the save deletes the old files numbered below N. A new events file is followed by a sync of the directory too. Without these syncs, a power loss could keep the deletions and lose the rename, and the store would load an empty map.</p>
+<p>On Windows, logkv does not sync the directory. NTFS writes these changes in order, so the deletions cannot reach the disk before the rename. FAT and exFAT drives have no such order, and on them a power loss during a save can still leave the directory with no snapshot.</p></div>
 
 <h2 id="reload">What a reload sees</h2>
 <p>This program changes stores in several ways and then reopens them.</p>

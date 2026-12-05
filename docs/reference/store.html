@@ -128,7 +128,7 @@ class Store;</code></pre>
 <h3>The buffer and the events file</h3>
 <dl class="api">
   <dt>void flush(bool sync = false);</dt>
-  <dd>If the buffer is not empty, writes it to the events file as one frame. With <code>sync</code>, also calls <code>fsync</code> (<code>_commit</code> on Windows). Throws <code>std::runtime_error</code> on a write error.</dd>
+  <dd>If the buffer is not empty, writes it to the events file as one frame. With <code>sync</code>, also syncs the file: <code>fsync()</code>, or <code>F_FULLFSYNC</code> on macOS and <code>_commit()</code> on Windows. Throws <code>std::runtime_error</code> on a write error.</dd>
   <dt>size_t getBufferSize() const;</dt>
   <dd>Returns the buffer size in bytes.</dd>
   <dt>void setBufferSize(size_t size);</dt>
@@ -150,7 +150,7 @@ class Store;</code></pre>
 <h3>Snapshots</h3>
 <dl class="api">
   <dt>int save(int mode = StoreSaveMode::syncSave);</dt>
-  <dd>Flushes and syncs the buffer, writes a snapshot of the map, and opens a new events file, both numbered one higher. Then deletes the snapshot and events files with lower numbers. <code>mode</code> sets where the work happens; see <a href="#modes">StoreSaveMode</a>.<br>
+  <dd>Flushes and syncs the buffer, writes and syncs a snapshot of the map, and opens a new events file, both numbered one higher, and syncs the directory so that both names are on disk. Only then deletes the snapshot and events files with lower numbers (see <a href="../durability.html#path">durability</a>). <code>mode</code> sets where the work happens; see <a href="#modes">StoreSaveMode</a>.<br>
   Returns the child's process ID for <code>forkSave</code> on POSIX, and 0 otherwise.<br>
   Throws <code>std::runtime_error</code> if the store was never loaded, if <code>fork()</code> fails, or if writing the snapshot fails. With <code>forkSave</code>, a failure in the child gives it exit status 1, and <code>save()</code> does not throw.</dd>
   <dt>void clear();</dt>
